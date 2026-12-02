@@ -262,6 +262,17 @@ describe("bot files", () => {
     NodeCrypto.createHash("sha256").update(text, "utf8").digest("hex");
   const hasPython =
     NodeChildProcess.spawnSync("python3", ["-I", "-c", ""], { stdio: "ignore" }).status === 0;
+  const hasFts5 =
+    hasPython &&
+    NodeChildProcess.spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import sqlite3; sqlite3.connect(':memory:').execute('create virtual table t using fts5(x)')",
+      ],
+      { stdio: "ignore" },
+    ).status === 0;
 
   it("lists the instructions, the memory folder, the Claude memory hooks and the search tool", () => {
     expect(botFiles("Cosmos")).toEqual([
@@ -311,11 +322,11 @@ describe("bot files", () => {
   it("points the bot to the search tool after the current-state rule", () => {
     const [agents] = botFiles("Cosmos");
     const rule =
-      '- Do szukania konkretów w pamięci używaj `python3 -I narzedzia/szukaj.py "słowa kluczowe"` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje `plik:linia`.\n';
+      '- Jeśli jest `narzedzia/szukaj.py`, do szukania konkretów w pamięci używaj `python3 -I narzedzia/szukaj.py "słowa kluczowe"` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje `plik:linia`.\n';
+    const currentState = "przeczytaj najpierw `stan-biezacy.md`";
     expect(agents.contents).toContain(rule);
-    expect(agents.contents.indexOf(rule)).toBeGreaterThan(
-      agents.contents.indexOf("przeczytaj najpierw `stan-biezacy.md`"),
-    );
+    expect(agents.contents).toContain(currentState);
+    expect(agents.contents.indexOf(rule)).toBeGreaterThan(agents.contents.indexOf(currentState));
   });
 
   it("keeps the Claude settings valid, with the compaction window and the hooks", () => {
@@ -338,7 +349,7 @@ describe("bot files", () => {
       "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
     expect(sha256(botSearchTool)).toBe(
-      "e2d6d189dc64759c7dd0be9a95a9ad1f71824b289aa66382d85bc09a6995606d",
+      "a951f3d87f40f9c9dd234ee5a8725cee318b16bb4760181b0f9635d593d85395",
     );
   });
 
@@ -352,17 +363,7 @@ describe("bot files", () => {
     expect(compiled.status).toBe(0);
   });
 
-  it.skipIf(!hasPython)("embeds a search tool that Python compiles", () => {
-    const compiled = NodeChildProcess.spawnSync(
-      "python3",
-      ["-I", "-c", "import sys; compile(sys.stdin.read(), 'szukaj.py', 'exec')"],
-      { input: botSearchTool, encoding: "utf8" },
-    );
-    expect(compiled.stderr).toBe("");
-    expect(compiled.status).toBe(0);
-  });
-
-  it.skipIf(!hasPython)("keeps the search index out of the memory hook's entry list", () => {
+  it.skipIf(!hasFts5)("keeps the search index out of the memory hook's entry list", () => {
     const bot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bot-"));
     try {
       for (const file of botFiles("Cosmos")) {

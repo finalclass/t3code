@@ -1,4 +1,5 @@
 import {
+  BOT_SEARCH_TOOL_FILE,
   botFilePlan,
   botFiles,
   botFirstMessage,
@@ -157,14 +158,18 @@ function fenceLanguage(relativePath: string): string {
 
 /**
  * The files the bot's first message asks the agent to create because the client could not. The
- * client may not know whether they exist, so the agent creates each only if it is missing.
+ * client may not know whether they exist, so the agent creates each only if it is missing. The
+ * search tool is too long to paste, so the message only says it is unavailable.
  */
-function fileFallbackInstruction(name: string, files: ReadonlyArray<string>): string {
-  const lines = [
-    "",
-    "",
-    "Najpierw utwórz w katalogu roboczym te z poniższych plików, których jeszcze nie ma. Pliku, który już istnieje, nie zmieniaj ani nie nadpisuj.",
-  ];
+function fileFallbackInstruction(name: string, unwritten: ReadonlyArray<string>): string {
+  const files = unwritten.filter((relativePath) => relativePath !== BOT_SEARCH_TOOL_FILE);
+  const lines = [""];
+  if (files.length > 0) {
+    lines.push(
+      "",
+      "Najpierw utwórz w katalogu roboczym te z poniższych plików, których jeszcze nie ma. Pliku, który już istnieje, nie zmieniaj ani nie nadpisuj.",
+    );
+  }
   files.forEach((relativePath, index) => {
     const contents = botFiles(name).find((file) => file.relativePath === relativePath)?.contents;
     lines.push(
@@ -180,6 +185,12 @@ function fileFallbackInstruction(name: string, files: ReadonlyArray<string>): st
         : [`${index + 1}. Pusty plik \`${relativePath}\`, jeśli nie istnieje.`]),
     );
   });
+  if (files.length < unwritten.length) {
+    lines.push(
+      "",
+      `Nie udało się zapisać \`${BOT_SEARCH_TOOL_FILE}\`, więc wyszukiwarka pamięci jest niedostępna.`,
+    );
+  }
   return lines.join("\n").trimEnd();
 }
 

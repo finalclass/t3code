@@ -41,7 +41,8 @@ client runs against an unmodified v0.1.13 server.
      (`.claude/settings.json`, `.claude/hooks/pamiec.py`, for every provider) and the memory search
      tool `narzedzia/szukaj.py` through `projects.writeFile`, each only when `filesystem.getMetadata` shows it missing. Files it could not write (no write scope,
      unreadable metadata, failed write) are listed in the first message, with their contents, for
-     the agent to create only if missing; files the metadata shows to exist are never listed.
+     the agent to create only if missing; files the metadata shows to exist are never listed. The
+     search tool is not pasted: the message only says it could not be written and search is off.
   6. Starts the bot's thread (id below) with the default model and the message
      `Jesteś botem „<nazwa>”. Przeczytaj AGENTS.md i potwierdź gotowość jednym zdaniem.`
   7. Pins that thread and opens it.

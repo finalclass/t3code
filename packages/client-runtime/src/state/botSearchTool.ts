@@ -35,9 +35,15 @@ import sqlite3
 import sys
 import unicodedata
 
-WERSJA_SCHEMATU = "4"
+WERSJA_SCHEMATU = "5"
+ID_APLIKACJI = 0x537A756B  # PRAGMA application_id: znacznik pliku indeksu tego skryptu
+# tabele indeksu (fts_* to tabele pomocnicze FTS5); tylko te skrypt usuwa i tworzy
+WLASNE_TABELE = ("fts", "fts_data", "fts_idx", "fts_content", "fts_docsize", "fts_config",
+                 "sekcje", "pliki", "meta")
 DOMYSLNY_LIMIT = 8
 MAKS_WYJSCIE = 9000
+MAKS_ZAPYTANIE = 500  # znaków zapytania
+MAKS_TERMINOW = 16
 MAKS_SEKCJA = 2500  # dłuższe sekcje dzielone na kawałki po akapitach
 WAGI = (2.0, 10.0, 5.0, 3.0, 1.0)  # nazwa, tytul, opis, naglowek, tresc
 WAGA_STANU = 0.6  # stan-biezacy.md bot i tak czyta na starcie; szukanie ma prowadzić do szczegółów
@@ -309,6 +315,7 @@ def przybliz(db, term, cache):
 
 FM_KLUCZ = re.compile(r"^([A-Za-z_][\\w-]*)\\s*:\\s*(.*)$")
 NAGLOWEK = re.compile(r"^(#{1,6})[ \\t]+(.*?)[ \\t]*#*[ \\t]*$")
+OGRODZENIE = re.compile(r"(\`{3,}|~{3,})")
 DATA_Z_NAZWY = re.compile(r"^(\\d{4}-\\d{2}-\\d{2})")
 
 
@@ -348,59 +355,69 @@ def parsuj_wpis(tekst, nazwa):
 
     sekcje = []
     stos = []  # (poziom, tekst nagłówka)
-    biezacy = {"linia": start + 1, "nagl": "", "linie": []}
+    # linia: wiersz nagłówka sekcji; pierwsza: wiersz pierwszej linii jej treści
+    biezacy = {"linia": start + 1, "pierwsza": start + 1, "poziom": 0, "nagl": "", "linie": []}
     w_kodzie = None
 
-    def zamknij(b):
+    def zamknij(b, nastepny_poziom):
         tresc = "\\n".join(b["linie"]).strip("\\n")
         if not tresc.strip():
+            # sam nagłówek zostaje, chyba że jego tekst niesie ścieżka podsekcji
+            if b["nagl"] and not (nastepny_poziom and nastepny_poziom > b["poziom"]):
+                sekcje.append((b["linia"], b["nagl"], ""))
             return
-        # długie sekcje: kawałki po akapitach
         if len(tresc) <= MAKS_SEKCJA:
             sekcje.append((b["linia"], b["nagl"], tresc))
             return
-        kaw, kaw_linia, nr = [], b["linia"], b["linia"]
-        dl = 0
-        for l in b["linie"]:
-            if dl >= MAKS_SEKCJA * 0.6 and not l.strip() and kaw or dl >= MAKS_SEKCJA * 1.5:
-                t = "\\n".join(kaw).strip("\\n")
-                if t.strip():
-                    sekcje.append((kaw_linia, b["nagl"], t))
-                kaw, dl, kaw_linia = [], 0, nr + 1
-                if l.strip():  # cięcie w środku akapitu: ta linia otwiera następny kawałek
-                    kaw, dl, kaw_linia = [l], len(l) + 1, nr
-            else:
-                kaw.append(l)
-                dl += len(l) + 1
-            nr += 1
-        t = "\\n".join(kaw).strip("\\n")
-        if t.strip():
-            sekcje.append((kaw_linia, b["nagl"], t))
+        # długie sekcje: kawałki po akapitach; bardzo długie wiersze dzielone po spacjach
+        wiersze = []
+        for nr, l in enumerate(b["linie"], start=b["pierwsza"]):
+            while len(l) > MAKS_SEKCJA:
+                ciecie = l.rfind(" ", MAKS_SEKCJA // 2, MAKS_SEKCJA)
+                ciecie = ciecie if ciecie > 0 else MAKS_SEKCJA
+                wiersze.append((nr, l[:ciecie]))
+                l = l[ciecie:]
+            wiersze.append((nr, l))
+        kaw, kaw_linia, dl = [], b["linia"], 0
+        for nr, l in wiersze:
+            if kaw and (dl >= MAKS_SEKCJA * 0.6 and not l.strip() or dl >= MAKS_SEKCJA * 1.5):
+                sekcje.append((kaw_linia, b["nagl"], "\\n".join(kaw).strip("\\n")))
+                kaw, kaw_linia, dl = [], None, 0
+            if not kaw and not l.strip():
+                continue  # kolejny kawałek zaczyna się od pierwszego niepustego wiersza
+            if kaw_linia is None:
+                kaw_linia = nr
+            kaw.append(l)
+            dl += len(l) + 1
+        if kaw:
+            sekcje.append((kaw_linia, b["nagl"], "\\n".join(kaw).strip("\\n")))
 
     for nr, l in enumerate(linie[start:], start=start + 1):
         s = l.strip()
         if w_kodzie:
-            if s.startswith(w_kodzie):
+            # blok zamyka ten sam znak powtórzony co najmniej tyle razy, bez innych znaków
+            if len(s) >= len(w_kodzie) and s == w_kodzie[0] * len(s):
                 w_kodzie = None
             biezacy["linie"].append(l)
             continue
-        if s.startswith("\`\`\`") or s.startswith("~~~"):
-            w_kodzie = s[:3]
+        m = OGRODZENIE.match(s)
+        if m:
+            w_kodzie = m.group(1)
             biezacy["linie"].append(l)
             continue
         m = NAGLOWEK.match(l)
         if m:
-            zamknij(biezacy)
             poziom, txt = len(m.group(1)), m.group(2).strip()
+            zamknij(biezacy, poziom)
             while stos and stos[-1][0] >= poziom:
                 stos.pop()
             stos.append((poziom, txt))
             # tytuł H1 równy tytułowi wpisu nie wnosi nic do ścieżki nagłówków
             sciezka = [t for p, t in stos if not (p == 1 and len(stos) > 1)]
-            biezacy = {"linia": nr, "nagl": " › ".join(sciezka), "linie": []}
+            biezacy = {"linia": nr, "pierwsza": nr + 1, "poziom": poziom, "nagl": " › ".join(sciezka), "linie": []}
             continue
         biezacy["linie"].append(l)
-    zamknij(biezacy)
+    zamknij(biezacy, None)
     if not tytul:
         for _, n, _t in sekcje:
             if n:
@@ -417,16 +434,12 @@ def parsuj_wpis(tekst, nazwa):
 SCHEMAT = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE pliki(id INTEGER PRIMARY KEY, sciezka TEXT UNIQUE, mtime_ns INTEGER, rozmiar INTEGER,
-                   tytul TEXT, data TEXT, opis TEXT, blad TEXT);
+                   ctime_ns INTEGER, inode INTEGER, tytul TEXT, data TEXT, opis TEXT, blad TEXT);
 CREATE TABLE sekcje(id INTEGER PRIMARY KEY, plik INTEGER, linia INTEGER, naglowek TEXT, tresc TEXT);
 CREATE INDEX sekcje_plik ON sekcje(plik);
 CREATE VIRTUAL TABLE fts USING fts5(nazwa, tytul, opis, naglowek, tresc,
                                     tokenize='unicode61 remove_diacritics 0');
 """
-
-
-class IndeksNiedostepny(Exception):
-    pass
 
 
 def _blad_blokady(e):
@@ -446,7 +459,8 @@ def skanuj(katalog_pamieci):
                 st = os.stat(p)
             except OSError:
                 continue
-            pliki[os.path.relpath(p, katalog_pamieci)] = (st.st_mtime_ns, st.st_size)
+            # ctime i i-węzeł łapią też edycję z zachowanym rozmiarem i mtime
+            pliki[os.path.relpath(p, katalog_pamieci)] = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
     return pliki
 
 
@@ -460,38 +474,58 @@ def _schemat_ok(db):
         return False
 
 
+def _wlasny(db):
+    """Czy otwarta baza to indeks tego skryptu (albo pusta baza, w której można go założyć).
+    Starsze indeksy nie miały znacznika, więc wystarczy, że zawierają tylko nasze tabele."""
+    if db.execute("PRAGMA application_id").fetchone()[0] == ID_APLIKACJI:
+        return True
+    nazwy = {n for (n,) in db.execute("SELECT name FROM sqlite_master") if not n.startswith("sqlite_")}
+    nazwy.discard("sekcje_plik")
+    return db.execute("PRAGMA application_id").fetchone()[0] == 0 and nazwy <= set(WLASNE_TABELE)
+
+
+def _naglowek_wlasny(sciezka):
+    """Plik, którego SQLite nie potrafi otworzyć, kasujemy tylko, gdy jest pusty albo ma nasz znacznik."""
+    try:
+        with open(sciezka, "rb") as f:
+            n = f.read(100)
+    except OSError:
+        return False
+    return not n or (n.startswith(b"SQLite format 3\\x00") and len(n) >= 72
+                     and int.from_bytes(n[68:72], "big") == ID_APLIKACJI)
+
+
 def _utworz_schemat(db, wymus=False):
     db.execute("BEGIN IMMEDIATE")
     try:
         if wymus or not _schemat_ok(db):  # ktoś inny mógł zdążyć
-            for (typ, nazwa) in db.execute(
-                    "SELECT type, name FROM sqlite_master WHERE type IN ('table') AND name NOT LIKE 'sqlite_%' "
-                    "AND name NOT LIKE 'fts_%'").fetchall():
+            for nazwa in WLASNE_TABELE:
                 db.execute('DROP TABLE IF EXISTS "%s"' % nazwa)
             for polecenie in SCHEMAT.strip().split(";"):
                 if polecenie.strip():
                     db.execute(polecenie)
             db.execute("INSERT INTO meta VALUES ('wersja', ?)", (WERSJA_SCHEMATU,))
+            db.execute("PRAGMA application_id = %d" % ID_APLIKACJI)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
         raise
 
 
-def _dodaj_plik(db, katalog_pamieci, sciezka, mtime, rozmiar, ostrzezenia):
+def _dodaj_plik(db, katalog_pamieci, sciezka, sygnatura, ostrzezenia):
     blad = None
     try:
         with open(os.path.join(katalog_pamieci, sciezka), "rb") as f:
             surowe = f.read()
-        tekst = surowe.decode("utf-8", errors="replace").lstrip("\uFEFF").replace("\\x00", "")
+        tekst = surowe.decode("utf-8", errors="replace").lstrip("\\ufeff").replace("\\x00", "")
         tytul, data, opis, sekcje = parsuj_wpis(tekst, os.path.basename(sciezka))
     except Exception as e:  # uszkodzony lub nieczytelny plik: zapamiętaj go, ale bez treści
         blad = "%s: %s" % (type(e).__name__, e)
         ostrzezenia.append("nie udało się odczytać %s (%s)" % (sciezka, blad))
         tytul, data, opis, sekcje = os.path.basename(sciezka), "", "", [(1, "", "")]
-        mtime = -1  # spróbuj ponownie przy następnym wywołaniu
-    cur = db.execute("INSERT INTO pliki(sciezka, mtime_ns, rozmiar, tytul, data, opis, blad) VALUES (?,?,?,?,?,?,?)",
-                     (sciezka, mtime, rozmiar, tytul, data, opis, blad))
+        sygnatura = (-1,) + tuple(sygnatura[1:])  # spróbuj ponownie przy następnym wywołaniu
+    cur = db.execute("INSERT INTO pliki(sciezka, mtime_ns, rozmiar, ctime_ns, inode, tytul, data, opis, blad) "
+                     "VALUES (?,?,?,?,?,?,?,?,?)", (sciezka,) + tuple(sygnatura) + (tytul, data, opis, blad))
     pid = cur.lastrowid
     nazwa = normalizuj(re.sub(r"\\.md$", "", os.path.basename(sciezka)))
     nt, no = normalizuj(tytul), normalizuj(opis)
@@ -510,24 +544,26 @@ def _usun_plik(db, pid):
 
 
 def _roznice(db, na_dysku):
-    w_indeksie = {s: (pid, m, r) for pid, s, m, r in db.execute("SELECT id, sciezka, mtime_ns, rozmiar FROM pliki")}
-    do_usuniecia = [v[0] for s, v in w_indeksie.items() if s not in na_dysku or v[1:] != na_dysku[s]]
-    do_dodania = [s for s, v in na_dysku.items() if s not in w_indeksie or w_indeksie[s][1:] != v]
+    w_indeksie = {s: (pid, (m, r, c, i)) for pid, s, m, r, c, i in
+                  db.execute("SELECT id, sciezka, mtime_ns, rozmiar, ctime_ns, inode FROM pliki")}
+    do_usuniecia = [v[0] for s, v in w_indeksie.items() if s not in na_dysku or v[1] != na_dysku[s]]
+    do_dodania = [s for s, v in na_dysku.items() if s not in w_indeksie or w_indeksie[s][1] != v]
     return do_usuniecia, do_dodania
 
 
 def aktualizuj(db, katalog_pamieci, ostrzezenia):
-    na_dysku = skanuj(katalog_pamieci)
-    usun, dodaj = _roznice(db, na_dysku)
+    usun, dodaj = _roznice(db, skanuj(katalog_pamieci))
     if not usun and not dodaj:
-        return 0
+        return
     db.execute("BEGIN IMMEDIATE")
     try:
-        usun, dodaj = _roznice(db, na_dysku)  # ponownie, już pod blokadą zapisu
+        # ponownie, już pod blokadą zapisu: inny proces mógł w tym czasie zaindeksować nowsze pliki
+        na_dysku = skanuj(katalog_pamieci)
+        usun, dodaj = _roznice(db, na_dysku)
         for pid in usun:
             _usun_plik(db, pid)
         for s in sorted(dodaj):
-            _dodaj_plik(db, katalog_pamieci, s, na_dysku[s][0], na_dysku[s][1], ostrzezenia)
+            _dodaj_plik(db, katalog_pamieci, s, na_dysku[s], ostrzezenia)
         db.execute("COMMIT")
     except BaseException:
         try:
@@ -535,7 +571,6 @@ def aktualizuj(db, katalog_pamieci, ostrzezenia):
         except sqlite3.Error:
             pass
         raise
-    return len(usun) + len(dodaj)
 
 
 def _polacz(sciezka):
@@ -545,19 +580,40 @@ def _polacz(sciezka):
 
 
 def _przygotuj(db, katalog_pamieci, ostrzezenia, przebuduj=False):
-    if przebuduj or not _schemat_ok(db):
-        _utworz_schemat(db, przebuduj)
-    aktualizuj(db, katalog_pamieci, ostrzezenia)
-    db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.slownik USING fts5vocab(main, fts, row)")
-    db.execute("SELECT count(*) FROM pliki").fetchone()
+    """Uaktualnia indeks; gdy jego tabele są uszkodzone, odbudowuje je w jednej transakcji."""
+    for proba in range(2):
+        try:
+            if przebuduj or not _schemat_ok(db):
+                _utworz_schemat(db, przebuduj)
+            aktualizuj(db, katalog_pamieci, ostrzezenia)
+            db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.slownik USING fts5vocab(main, fts, row)")
+            db.execute("SELECT count(*) FROM pliki").fetchone()
+            db.execute("SELECT term FROM temp.slownik LIMIT 1").fetchall()
+            db.execute("SELECT rowid FROM fts WHERE fts MATCH 'a' LIMIT 1").fetchall()
+            return
+        except sqlite3.DatabaseError as e:
+            if proba == 1 or _blad_blokady(e):
+                raise
+            ostrzezenia.append("indeks uszkodzony (%s); buduję od nowa" % e)
+            db.execute("DROP TABLE IF EXISTS temp.slownik")
+            przebuduj = True
 
 
 def otworz_indeks(sciezka_indeksu, katalog_pamieci, przebuduj, ostrzezenia):
-    """Zwraca połączenie z aktualnym indeksem; w razie kłopotów indeks w pamięci."""
+    """Zwraca połączenie z aktualnym indeksem; w razie kłopotów indeks w pamięci.
+    Pliku, który nie jest indeksem tego skryptu, nie zmienia ani nie kasuje."""
     for proba in range(2):
+        if os.path.islink(sciezka_indeksu):
+            ostrzezenia.append("indeks %s jest dowiązaniem; nie ruszam go, używam indeksu w pamięci" % sciezka_indeksu)
+            break
         db = None
         try:
             db = _polacz(sciezka_indeksu)
+            if not _wlasny(db):
+                db.close()
+                ostrzezenia.append("plik %s nie jest indeksem szukaj.py; nie ruszam go, używam indeksu w pamięci"
+                                   % sciezka_indeksu)
+                break
             _przygotuj(db, katalog_pamieci, ostrzezenia, przebuduj)
             return db
         except sqlite3.DatabaseError as e:
@@ -566,10 +622,10 @@ def otworz_indeks(sciezka_indeksu, katalog_pamieci, przebuduj, ostrzezenia):
                     db.close()
                 except sqlite3.Error:
                     pass
-            if _blad_blokady(e) or proba == 1:
+            if _blad_blokady(e) or proba == 1 or not _naglowek_wlasny(sciezka_indeksu):
                 ostrzezenia.append("indeks %s niedostępny (%s); używam indeksu w pamięci" % (sciezka_indeksu, e))
                 break
-            # uszkodzony plik indeksu: skasuj i zbuduj od nowa
+            # nasz plik, którego SQLite nie potrafi otworzyć: skasuj i zbuduj od nowa
             ostrzezenia.append("indeks uszkodzony (%s); buduję od nowa" % e)
             for koncowka in ("", "-journal", "-wal", "-shm"):
                 try:
@@ -585,7 +641,7 @@ def otworz_indeks(sciezka_indeksu, katalog_pamieci, przebuduj, ostrzezenia):
 
 # ------------------------------------------------------------------ szukanie
 
-def szukaj(db, terminy, limit, ostrzezenia):
+def szukaj(db, terminy, limit):
     cache = {}
     zbiory, w_tresci = [], []
     for t in terminy:
@@ -605,7 +661,7 @@ def szukaj(db, terminy, limit, ostrzezenia):
     wiersze = db.execute(
         "SELECT s.id, s.plik, bm25(fts, %s) * (CASE WHEN p.sciezka = 'stan-biezacy.md' THEN ? ELSE 1 END) "
         "FROM fts JOIN sekcje s ON s.id = fts.rowid JOIN pliki p ON p.id = s.plik "
-        "WHERE fts MATCH ? ORDER BY 3 LIMIT 2000" % ", ".join(map(str, WAGI)), (WAGA_STANU, wyr)).fetchall()
+        "WHERE fts MATCH ? ORDER BY 3" % ", ".join(map(str, WAGI)), (WAGA_STANU, wyr)).fetchall()
     pliki = {}
     for sid, pid, ocena in wiersze:
         pokrycie = frozenset(i for i, z in enumerate(zbiory) if sid in z)
@@ -635,11 +691,17 @@ def fragment(tekst, wzorce, dlugosc=260):
     if not trafienia:
         start, koniec = 0, min(len(tekst), dlugosc)
     else:
-        najlepszy = None
-        for a, _b, _i in trafienia:
-            okno = {i for s, e, i in trafienia if a <= s and e <= a + dlugosc - 60}
-            if najlepszy is None or len(okno) > najlepszy[0]:
-                najlepszy = (len(okno), a)
+        # okno przesuwane po trafieniach: najwięcej różnych słów zapytania na odcinku
+        najlepszy, licz, j = None, {}, 0
+        for a, _b, i in trafienia:
+            while j < len(trafienia) and trafienia[j][0] < a + dlugosc - 60:
+                licz[trafienia[j][2]] = licz.get(trafienia[j][2], 0) + 1
+                j += 1
+            if najlepszy is None or len(licz) > najlepszy[0]:
+                najlepszy = (len(licz), a)
+            licz[i] -= 1
+            if not licz[i]:
+                del licz[i]
         start = max(0, najlepszy[1] - 60)
         koniec = min(len(tekst), start + dlugosc)
     # wyrównaj do granic słów
@@ -661,6 +723,15 @@ def fragment(tekst, wzorce, dlugosc=260):
     return ("…" if start > 0 else "") + txt + ("…" if koniec < len(tekst) else "")
 
 
+def ogranicz(tekst):
+    """Przycina wyjście do MAKS_WYJSCIE znaków, najlepiej na końcu wiersza."""
+    if len(tekst) <= MAKS_WYJSCIE:
+        return tekst
+    dopisek = "\\n(ucięto; zawęź zapytanie albo zmniejsz -n)"
+    tekst = tekst[:MAKS_WYJSCIE - len(dopisek)]
+    return (tekst.rsplit("\\n", 1)[0] if "\\n" in tekst else tekst) + dopisek
+
+
 def skroc(s, n):
     s = re.sub(r"\\s+", " ", s or "").strip()
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
@@ -670,7 +741,7 @@ def formatuj(db, wyniki, zbiory, terminy, katalog_bota, katalog_pamieci, pokaz_s
     out = []
     etykiety = []
     for t, z in zip(terminy, zbiory):
-        e = t.etykieta
+        e = skroc(t.etykieta, 60)
         if t.przyblizone:
             e += "≈" + "/".join(t.przyblizone[:3])
         if not z:
@@ -721,10 +792,7 @@ def formatuj(db, wyniki, zbiory, terminy, katalog_bota, katalog_pamieci, pokaz_s
         if inne:
             reszta = len(d["sekcje"]) - 1 - len(inne)
             out.append("   też: " + "; ".join(inne) + (" i %d innych" % reszta if reszta > 0 else ""))
-    tekst = "\\n".join(out)
-    if len(tekst) > MAKS_WYJSCIE:
-        tekst = tekst[:MAKS_WYJSCIE].rsplit("\\n", 1)[0] + "\\n(ucięto; zawęź zapytanie albo zmniejsz -n)"
-    return tekst
+    return "\\n".join(out)
 
 
 def main(argv=None):
@@ -746,28 +814,42 @@ def main(argv=None):
     katalog_bota = os.path.abspath(a.katalog)
     katalog_pamieci = os.path.join(katalog_bota, "pamiec")
     if not os.path.isdir(katalog_pamieci):
-        print("Brak katalogu %s" % katalog_pamieci, file=sys.stderr)
+        print(ogranicz("Brak katalogu %s" % katalog_pamieci), file=sys.stderr)
         return 2
     sciezka_indeksu = os.path.abspath(a.indeks) if a.indeks else os.path.join(katalog_pamieci, ".indeks.sqlite")
     ostrzezenia = []
     db = otworz_indeks(sciezka_indeksu, katalog_pamieci, a.przebuduj, ostrzezenia)
     tekst = " ".join(a.zapytanie).strip()
+    if len(tekst) > MAKS_ZAPYTANIE:
+        tekst = tekst[:MAKS_ZAPYTANIE]
+        ostrzezenia.append("zapytanie ucięte do %d znaków" % MAKS_ZAPYTANIE)
+    # jedna transakcja odczytu: równoległe odświeżenie indeksu nie zmieni danych w trakcie szukania
+    db.execute("BEGIN")
     if not tekst:
         n = db.execute("SELECT count(*) FROM pliki").fetchone()[0]
-        print("Indeks aktualny: %d plików. Podaj słowa zapytania." % n)
+        wynik = "Indeks aktualny: %d plików. Podaj słowa zapytania." % n
     else:
         terminy = parsuj_zapytanie(db, tekst)
+        if len(terminy) > MAKS_TERMINOW:
+            ostrzezenia.append("użyto pierwszych %d z %d słów zapytania" % (MAKS_TERMINOW, len(terminy)))
+            terminy = terminy[:MAKS_TERMINOW]
         if not terminy:
-            print("Puste zapytanie.")
+            wynik = "Puste zapytanie."
         else:
-            wyniki, zbiory = szukaj(db, terminy, max(1, a.limit), ostrzezenia)
-            print(formatuj(db, wyniki, zbiory, terminy, katalog_bota, katalog_pamieci, a.szczegoly))
-    for o in ostrzezenia:
-        print("uwaga: " + o, file=sys.stderr)
+            wyniki, zbiory = szukaj(db, terminy, max(1, a.limit))
+            wynik = formatuj(db, wyniki, zbiory, terminy, katalog_bota, katalog_pamieci, a.szczegoly)
+    db.execute("COMMIT")
+    print(ogranicz(wynik))
+    if ostrzezenia:
+        print(ogranicz("\\n".join("uwaga: " + o for o in ostrzezenia)), file=sys.stderr)
     db.close()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:
+        print(ogranicz("błąd: %s: %s" % (type(e).__name__, e)), file=sys.stderr)
+        sys.exit(1)
 `;
