@@ -8,7 +8,8 @@ client runs against an unmodified v0.1.13 server.
 ## What it does
 
 - **Bot strip.** A single, horizontally scrolling row of icons sits above Pinned in the sidebar.
-  - Click opens the bot's thread. Right-click opens the bot's project settings.
+  - Click opens the bot's thread. If the bot's setup stopped before its thread started, click
+    finishes the setup (files, thread, pin) instead. Right-click opens the bot's project settings.
   - The tooltip shows the bot name, plus the environment when more than one is connected.
   - The open bot is highlighted, including while one of its child threads is open.
   - A dot shows status, using the same logic as sidebar folders: blue = working, amber = needs you,
@@ -19,20 +20,31 @@ client runs against an unmodified v0.1.13 server.
   project, such as its delegated children, stay in the list as usual.
 - **Project filter.** The sidebar's project filter does not offer bot projects. Bots stay reachable
   from Settings → Projects, or by right-clicking the icon.
+  Known gap: a filter that already points at a bot project (for example from a thread's project
+  chip) keeps filtering while the picker reads "All projects".
 - **Add bot.** The dialog opens from the strip's `+` or from the command palette entry "Add bot". It
   asks for a name, an icon (the stock project icon picker) and an environment (the stock environment
-  list, primary first). On submit it, in order:
-  1. Creates the project at `<T3 home>/boty/<slug>`, refusing a slug that a project in that
-     environment already uses.
-  2. Sets the icon.
-  3. Writes `AGENTS.md` (Polish template) and `pamiec/.gitkeep` through the `projects.writeFile`
-     RPC. If the client lacks filesystem write scope or a write fails, it does not write the files;
-     instead it appends the file contents to the first message and asks the agent to create them.
-  4. Starts a thread with the default model and the message
+  list, primary first). The chosen environment is held: if it disconnects while the dialog is open,
+  the dialog says so and Add bot stays disabled until it reconnects or another is picked. On submit
+  it, in order:
+  1. Resolves the default model, and stops with "No model is available" before creating anything.
+  2. Refuses the folder `<T3 home>/boty/<slug>` if a project in that environment uses it or anything
+     exists there on disk (`filesystem.getMetadata`; a client without filesystem read scope cannot
+     check, so it refuses too). Stock project creation accepts an existing folder, and this keeps
+     the bot's files from overwriting someone else's.
+  3. Creates the project there.
+  4. Sets the icon.
+  5. Writes `AGENTS.md` (Polish template) and `pamiec/.gitkeep` through `projects.writeFile`, each
+     only when `filesystem.getMetadata` shows it missing. Files it could not write (no scope, failed
+     write) are listed in the first message, with their contents, for the agent to create.
+  6. Starts the bot's thread (id below) with the default model and the message
      `Jesteś botem „<nazwa>”. Przeczytaj AGENTS.md i potwierdź gotowość jednym zdaniem.`
-  5. Pins that thread and opens it.
+  7. Pins that thread and opens it.
 
-  Only existing client commands are used.
+  A failed icon update or pin shows an error toast and the bot still opens. If a later step fails
+  after the project exists, the dialog keeps that project and offers Retry, which repeats steps
+  4–7 on it: files already there are left alone, and a thread that already exists is not started
+  again. Only existing client commands are used.
 
 ## How a bot is detected
 
@@ -43,26 +55,33 @@ A bot is a project whose workspace root is directly inside `<T3 home>/boty`. The
   bots root is its sibling `boty` (`botsRootFor`). When an environment does not report
   `newProjectsRoot`, `isBotProject` falls back to the folder shape: the parent folder is `boty` and
   its parent is `.t3`.
-- **The bot's thread** is the earliest-created top-level thread of the project. A top-level thread is
-  not archived, not deleted, not a subagent, fork or side chat, not delegated, and not a workflow run
-  (`resolveBots`).
+- **The bot's thread** has the id `bot-<project id>` (`botThreadIdFor`). Add bot makes both ids on
+  the client, and the server accepts any non-empty thread id. Only that thread is hidden from the
+  list, so nothing else in a bot project is ever mistaken for it. The hidden set depends on projects
+  alone, and a bot whose thread is not loaded still appears in the strip.
 - **Name and icon.** The bot's name is the project title, and its icon is the project icon. Both are
   edited in project settings.
 
-The bot's thread is pinned when it is created. Shell snapshots drop older settled threads unless they
-are pinned, and pinning keeps the bot in the strip after it settles. The pin is invisible because bot
-threads are filtered out of Pinned.
+The bot's thread is pinned when it is created, best effort. Shell snapshots drop older settled threads
+unless they are pinned; the pin keeps the thread's shell loaded, so the strip can show its status dot.
+Identity does not depend on it. Without a loaded shell the icon has no dot; if the project has
+settled threads below the snapshot's cut, a click opens the thread by id, otherwise it finishes the
+setup. The pin is invisible because bot threads are filtered out of Pinned.
+
+A deleted bot thread cannot be recreated: the server keeps deleted ids reserved. Archive the bot's
+project and add a new bot instead.
 
 ## Files
 
 New files (all of the logic):
 
-- `packages/client-runtime/src/state/bots.ts`, `bots.test.ts`: detection, thread choice, folder
-  names, templates.
+- `packages/client-runtime/src/state/bots.ts`, `bots.test.ts`: detection, the bot's thread id,
+  folder names and the existing-folder rule, templates.
 - `apps/web/src/components/bots/useBots.ts`: hooks that feed the sidebar and strip.
 - `apps/web/src/components/bots/BotStrip.tsx`: the icon row.
 - `apps/web/src/components/bots/AddBotDialog.tsx`: the dialog and its open/close store.
-- `apps/web/src/components/bots/createBot.ts`: the create sequence and default-model choice.
+- `apps/web/src/components/bots/createBot.ts`: project creation, the resumable finish step
+  (`finishBot`, also used by the strip) and default-model choice.
 - `apps/web/src/components/bots/addBotPaletteItem.tsx`: the command palette entry.
 
 Upstream files touched (keep these in mind when rebasing):
