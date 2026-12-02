@@ -50,14 +50,17 @@ const DOT_LABEL = {
 const BUTTON_CLASS_NAME =
   "relative flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
-/** Bots as one row of icons above the thread list; renders nothing until a bot exists. */
+/**
+ * Bots as one row of icons above the thread list, ending in Add bot. With no bots it is Add bot
+ * alone, the only way in without a keyboard; nothing renders until an environment is known.
+ */
 export function BotStrip() {
   const gt = useGT();
   const bots = useBots();
   const threads = useQuietThreadShells();
   const environments = useEnvironmentIdentities();
   const routeTarget = useShownThreadRouteTarget().shownTarget;
-  if (bots.length === 0) return null;
+  if (environments.length === 0) return null;
 
   const openThreadKey =
     routeTarget?.kind === "server"

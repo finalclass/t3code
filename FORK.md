@@ -15,7 +15,9 @@ client runs against an unmodified v0.1.13 server.
   - The open bot is highlighted, including while one of its child threads is open.
   - A dot shows status, using the same logic as sidebar folders: blue = working, amber = needs you,
     green = finished and unread, red = failed.
-  - The last icon is `+` (Add bot). With no bots, the strip is not rendered at all.
+  - The last icon is `+` (Add bot). With no bots, the strip is the `+` alone, so the first bot can be
+    added without the command palette (on a phone there is no keyboard to open it). The strip is not
+    rendered while no environment is known.
 - **Bot threads stay out of the list.** A bot's own thread is removed from Pinned, Active, Working,
   Snoozed, Settled and their counts. The strip shows it whatever its state. Other threads in a bot
   project, such as its delegated children, stay in the list as usual.
