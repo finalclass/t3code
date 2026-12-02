@@ -94,8 +94,8 @@ New files (all of the logic):
 - `packages/client-runtime/src/state/botClaudeHooks.ts`: the Claude Code hook files, verbatim. After a
   compaction they give a Claude bot its `pamiec/stan-biezacy.md` again.
 - `packages/client-runtime/src/state/botSearchTool.ts`: the memory search tool `narzedzia/szukaj.py`,
-  verbatim (Python standard library only). It searches `pamiec/*.md` through a derived SQLite FTS5
-  index, `pamiec/.indeks.sqlite`, which the memory hook ignores because it lists only `.md` files.
+  verbatim (Python standard library only). Each call builds an SQLite FTS5 index of `pamiec/*.md`
+  in memory, searches it and exits; it reads the entries and writes no file.
 - `apps/web/src/components/bots/useBots.ts`: hooks that feed the sidebar and strip.
 - `apps/web/src/components/bots/BotStrip.tsx`: the icon row.
 - `apps/web/src/components/bots/AddBotDialog.tsx`: the dialog and its open/close store.

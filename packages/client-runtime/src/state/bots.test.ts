@@ -349,7 +349,7 @@ describe("bot files", () => {
       "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
     expect(sha256(botSearchTool)).toBe(
-      "518da3ab75666273cc91e79a43d4069bfd35ce1d0ee66fbedab3cbe6ced33146",
+      "883226fd83a47953c31941159b709e6717ade101114ab11ce268ec075ac5b58a",
     );
   });
 
@@ -363,8 +363,10 @@ describe("bot files", () => {
     expect(compiled.status).toBe(0);
   });
 
-  it.skipIf(!hasFts5)("keeps the search index out of the memory hook's entry list", () => {
+  it.skipIf(!hasFts5)("searches the memory without writing a file", () => {
     const bot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bot-"));
+    const listFiles = () =>
+      NodeFS.readdirSync(bot, { recursive: true, encoding: "utf8" }).toSorted();
     try {
       for (const file of botFiles("Cosmos")) {
         NodeFS.mkdirSync(NodePath.dirname(NodePath.join(bot, file.relativePath)), {
@@ -376,25 +378,16 @@ describe("bot files", () => {
         "---\ntytul: Wpis\ndata: 2026-12-02\nopis: Ustalenie o kompakcji.\n---\n\nTreść.\n";
       NodeFS.writeFileSync(NodePath.join(bot, "pamiec", "2026-12-02-wpis.md"), entry);
       NodeFS.writeFileSync(NodePath.join(bot, "pamiec", "stan-biezacy.md"), "Stan.\n");
+      const before = listFiles();
       const search = NodeChildProcess.spawnSync(
         "python3",
         ["-I", NodePath.join(bot, "narzedzia", "szukaj.py"), "kompakcja"],
         { encoding: "utf8" },
       );
+      expect(search.stderr).toBe("");
       expect(search.status).toBe(0);
       expect(search.stdout).toContain("2026-12-02-wpis.md:");
-      for (const suffix of ["-wal", "-shm", "-journal"]) {
-        NodeFS.writeFileSync(NodePath.join(bot, "pamiec", `.indeks.sqlite${suffix}`), "");
-      }
-      expect(NodeFS.existsSync(NodePath.join(bot, "pamiec", ".indeks.sqlite"))).toBe(true);
-      const hook = NodeChildProcess.spawnSync(
-        "python3",
-        ["-I", NodePath.join(bot, ".claude", "hooks", "pamiec.py"), "session-start"],
-        { input: "{}", encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: bot } },
-      );
-      expect(hook.status).toBe(0);
-      expect(hook.stdout).toContain("2026-12-02-wpis.md");
-      expect(hook.stdout).not.toContain("indeks");
+      expect(listFiles()).toEqual(before);
     } finally {
       NodeFS.rmSync(bot, { recursive: true, force: true });
     }
