@@ -166,6 +166,12 @@ def utnij(tekst, miejsce):
     return tekst
 
 
+def nazwa_do_wyswietlenia(nazwa):
+    """Nazwa pliku bez znaków zastępczych surrogateescape: bajt spoza UTF-8
+    staje się sekwencją \\\\xNN. Do odczytu pliku służy oryginalna nazwa."""
+    return nazwa.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def zloz_wyjscie(wstep, stan, wpisy, folder):
     """Stan ma pierwszeństwo: najpierw skracamy listę wpisów, dopiero potem stan.
 
@@ -177,7 +183,8 @@ def zloz_wyjscie(wstep, stan, wpisy, folder):
     notka = ("\\n\\n[UCIĘTO: przekroczony limit %d znaków. Pełna treść w pliku %s/%s.]"
              % (LIMIT_ZNAKOW, PAMIEC, STAN))
 
-    linie = ["- %s/%s: %s" % (PAMIEC, n, opis_wpisu(os.path.join(folder, n)) or "(brak opisu)")
+    linie = ["- %s/%s: %s" % (PAMIEC, nazwa_do_wyswietlenia(n),
+                              opis_wpisu(os.path.join(folder, n)) or "(brak opisu)")
              for n in wpisy]
     if not linie:
         linie = ["(brak innych wpisów)"]

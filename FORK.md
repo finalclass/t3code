@@ -52,6 +52,11 @@ client runs against an unmodified v0.1.13 server.
   alone, and a thread that already exists is not started again. Name, icon and environment are
   locked while a submit or retry runs. Only existing client commands are used.
 
+  Known limit: Add bot checks the files' metadata and then writes them with `projects.writeFile`,
+  which has no create-if-missing mode. A file created between the check and the write, a retry
+  included, can be overwritten. Closing that gap needs a conditional write on the server, which
+  this fork does not change.
+
 ## How a bot is detected
 
 A bot is a project whose workspace root is directly inside `<T3 home>/boty`. The logic is in

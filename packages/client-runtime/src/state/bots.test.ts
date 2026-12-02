@@ -304,7 +304,7 @@ describe("bot files", () => {
       "6c32dbe200d216f8cc91986c6fe9f920eb25dcfa9905d988c7b96b4038cd0ac1",
     );
     expect(sha256(botClaudeMemoryHook)).toBe(
-      "2bab2d98a30b3373448f3c5a01463501102e3a624ef6c1776bd4f74a48d04605",
+      "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
   });
 
