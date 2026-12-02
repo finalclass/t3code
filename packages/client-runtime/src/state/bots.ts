@@ -12,6 +12,7 @@ import {
   botClaudeMemoryHook,
   botClaudeSettings,
 } from "./botClaudeHooks.ts";
+import { BOT_SEARCH_TOOL_FILE, botSearchTool } from "./botSearchTool.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 
 /** Bots live in `<T3 home>/boty/<slug>`. */
@@ -189,6 +190,7 @@ export function botFiles(name: string) {
     { relativePath: BOT_MEMORY_KEEP_FILE, contents: "" },
     { relativePath: BOT_CLAUDE_SETTINGS_FILE, contents: botClaudeSettings },
     { relativePath: BOT_CLAUDE_MEMORY_HOOK_FILE, contents: botClaudeMemoryHook },
+    { relativePath: BOT_SEARCH_TOOL_FILE, contents: botSearchTool },
   ] as const;
 }
 
@@ -219,6 +221,7 @@ Jesteś botem-koordynatorem. Ten wątek żyje długo, więc oszczędzaj jego kon
 - Prowadź wpis \`pamiec/stan-biezacy.md\` (jedyny bez daty w nazwie): bieżący stan pracy, otwarte sprawy, pytania czekające na użytkownika i następny krok. Aktualizuj go po każdej istotnej zmianie.
 - Trzymaj \`stan-biezacy.md\` krótki (najwyżej ok. 8 tys. znaków); szczegóły przenoś do osobnych wpisów.
 - Na początku pracy i po kompresji kontekstu przeczytaj najpierw \`stan-biezacy.md\`, potem przejrzyj opisy pozostałych wpisów i doczytaj tylko potrzebne.
+- Do szukania konkretów w pamięci używaj \`python3 -I narzedzia/szukaj.py "słowa kluczowe"\` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje \`plik:linia\`.
 `;
 }
 

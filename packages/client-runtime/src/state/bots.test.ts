@@ -1,11 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - The hook tests hash the files and run Python on the hook.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { botClaudeMemoryHook, botClaudeSettings } from "./botClaudeHooks.ts";
+import { botSearchTool } from "./botSearchTool.ts";
 import {
   botFilePlan,
   botFiles,
@@ -259,13 +263,30 @@ describe("bot files", () => {
   const hasPython =
     NodeChildProcess.spawnSync("python3", ["-I", "-c", ""], { stdio: "ignore" }).status === 0;
 
-  it("lists the instructions, the memory folder and the Claude memory hooks", () => {
+  it("lists the instructions, the memory folder, the Claude memory hooks and the search tool", () => {
     expect(botFiles("Cosmos")).toEqual([
       { relativePath: "AGENTS.md", contents: expect.stringContaining("# Bot: Cosmos") },
       { relativePath: "pamiec/.gitkeep", contents: "" },
       { relativePath: ".claude/settings.json", contents: botClaudeSettings },
       { relativePath: ".claude/hooks/pamiec.py", contents: botClaudeMemoryHook },
+      { relativePath: "narzedzia/szukaj.py", contents: botSearchTool },
     ]);
+  });
+
+  it("writes the search tool only when it is missing", () => {
+    const files = botFiles("Cosmos");
+    const file = { kind: "file" } as const;
+    const onDisk = files.map((entry) =>
+      entry.relativePath === "narzedzia/szukaj.py" ? null : file,
+    );
+    expect(botFilePlan({ files, onDisk, canWrite: true })).toEqual({
+      write: [{ relativePath: "narzedzia/szukaj.py", contents: botSearchTool }],
+      fallback: [],
+    });
+    expect(botFilePlan({ files, onDisk: files.map(() => file), canWrite: true })).toEqual({
+      write: [],
+      fallback: [],
+    });
   });
 
   it("writes only the hook files that are missing", () => {
@@ -284,6 +305,16 @@ describe("bot files", () => {
     const [agents] = botFiles("Cosmos");
     expect(agents.contents).toContain(
       "- Trzymaj `stan-biezacy.md` krótki (najwyżej ok. 8 tys. znaków); szczegóły przenoś do osobnych wpisów.\n",
+    );
+  });
+
+  it("points the bot to the search tool after the current-state rule", () => {
+    const [agents] = botFiles("Cosmos");
+    const rule =
+      '- Do szukania konkretów w pamięci używaj `python3 -I narzedzia/szukaj.py "słowa kluczowe"` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje `plik:linia`.\n';
+    expect(agents.contents).toContain(rule);
+    expect(agents.contents.indexOf(rule)).toBeGreaterThan(
+      agents.contents.indexOf("przeczytaj najpierw `stan-biezacy.md`"),
     );
   });
 
@@ -306,6 +337,9 @@ describe("bot files", () => {
     expect(sha256(botClaudeMemoryHook)).toBe(
       "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
+    expect(sha256(botSearchTool)).toBe(
+      "e2d6d189dc64759c7dd0be9a95a9ad1f71824b289aa66382d85bc09a6995606d",
+    );
   });
 
   it.skipIf(!hasPython)("embeds a memory hook that Python compiles", () => {
@@ -316,5 +350,52 @@ describe("bot files", () => {
     );
     expect(compiled.stderr).toBe("");
     expect(compiled.status).toBe(0);
+  });
+
+  it.skipIf(!hasPython)("embeds a search tool that Python compiles", () => {
+    const compiled = NodeChildProcess.spawnSync(
+      "python3",
+      ["-I", "-c", "import sys; compile(sys.stdin.read(), 'szukaj.py', 'exec')"],
+      { input: botSearchTool, encoding: "utf8" },
+    );
+    expect(compiled.stderr).toBe("");
+    expect(compiled.status).toBe(0);
+  });
+
+  it.skipIf(!hasPython)("keeps the search index out of the memory hook's entry list", () => {
+    const bot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bot-"));
+    try {
+      for (const file of botFiles("Cosmos")) {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(bot, file.relativePath)), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(NodePath.join(bot, file.relativePath), file.contents);
+      }
+      const entry =
+        "---\ntytul: Wpis\ndata: 2026-12-02\nopis: Ustalenie o kompakcji.\n---\n\nTreść.\n";
+      NodeFS.writeFileSync(NodePath.join(bot, "pamiec", "2026-12-02-wpis.md"), entry);
+      NodeFS.writeFileSync(NodePath.join(bot, "pamiec", "stan-biezacy.md"), "Stan.\n");
+      const search = NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(bot, "narzedzia", "szukaj.py"), "kompakcja"],
+        { encoding: "utf8" },
+      );
+      expect(search.status).toBe(0);
+      expect(search.stdout).toContain("2026-12-02-wpis.md:");
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        NodeFS.writeFileSync(NodePath.join(bot, "pamiec", `.indeks.sqlite${suffix}`), "");
+      }
+      expect(NodeFS.existsSync(NodePath.join(bot, "pamiec", ".indeks.sqlite"))).toBe(true);
+      const hook = NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(bot, ".claude", "hooks", "pamiec.py"), "session-start"],
+        { input: "{}", encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: bot } },
+      );
+      expect(hook.status).toBe(0);
+      expect(hook.stdout).toContain("2026-12-02-wpis.md");
+      expect(hook.stdout).not.toContain("indeks");
+    } finally {
+      NodeFS.rmSync(bot, { recursive: true, force: true });
+    }
   });
 });

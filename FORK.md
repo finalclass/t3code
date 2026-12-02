@@ -37,9 +37,9 @@ client runs against an unmodified v0.1.13 server.
      the bot's files from overwriting someone else's.
   3. Creates the project there.
   4. Sets the icon.
-  5. Writes `AGENTS.md` (Polish template), `pamiec/.gitkeep` and the Claude Code memory hooks
-     (`.claude/settings.json`, `.claude/hooks/pamiec.py`, for every provider) through
-     `projects.writeFile`, each only when `filesystem.getMetadata` shows it missing. Files it could not write (no write scope,
+  5. Writes `AGENTS.md` (Polish template), `pamiec/.gitkeep`, the Claude Code memory hooks
+     (`.claude/settings.json`, `.claude/hooks/pamiec.py`, for every provider) and the memory search
+     tool `narzedzia/szukaj.py` through `projects.writeFile`, each only when `filesystem.getMetadata` shows it missing. Files it could not write (no write scope,
      unreadable metadata, failed write) are listed in the first message, with their contents, for
      the agent to create only if missing; files the metadata shows to exist are never listed.
   6. Starts the bot's thread (id below) with the default model and the message
@@ -92,6 +92,9 @@ New files (all of the logic):
   folder names and the existing-folder rule, templates.
 - `packages/client-runtime/src/state/botClaudeHooks.ts`: the Claude Code hook files, verbatim. After a
   compaction they give a Claude bot its `pamiec/stan-biezacy.md` again.
+- `packages/client-runtime/src/state/botSearchTool.ts`: the memory search tool `narzedzia/szukaj.py`,
+  verbatim (Python standard library only). It searches `pamiec/*.md` through a derived SQLite FTS5
+  index, `pamiec/.indeks.sqlite`, which the memory hook ignores because it lists only `.md` files.
 - `apps/web/src/components/bots/useBots.ts`: hooks that feed the sidebar and strip.
 - `apps/web/src/components/bots/BotStrip.tsx`: the icon row.
 - `apps/web/src/components/bots/AddBotDialog.tsx`: the dialog and its open/close store.
