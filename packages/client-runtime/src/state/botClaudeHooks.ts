@@ -181,12 +181,15 @@ def zloz_wyjscie(wstep, stan, wpisy, folder):
              for n in wpisy]
     if not linie:
         linie = ["(brak innych wpisów)"]
+    naglowek_stanu = "\\n\\n## %s/%s\\n\\n" % (PAMIEC, STAN)
+    poczatek = wstep if stan is None else wstep + naglowek_stanu + stan
+    calosc = poczatek + naglowek_listy + "\\n".join(linie)
+    if dl(calosc) <= miejsce:
+        return calosc
     # Notka o pominięciu dla najgorszego przypadku, żeby zawsze się zmieściła.
     rezerwa = dl(naglowek_listy) + dl(pominieto % max(len(wpisy), 1)) + 1
 
-    poczatek = wstep
     if stan is not None:
-        naglowek_stanu = "\\n\\n## %s/%s\\n\\n" % (PAMIEC, STAN)
         if dl(wstep + naglowek_stanu + stan) + rezerwa > miejsce:
             zostaje = miejsce - rezerwa - dl(wstep + naglowek_stanu) - dl(notka)
             stan = utnij(stan, zostaje).rstrip() + notka
@@ -298,6 +301,19 @@ def zuzycie_kontekstu(transcript):
     return None
 
 
+def zapisz_licznik(katalog, plik_stanu, tokeny):
+    """Zapis atomowy: mkstemp tworzy nowy plik (O_EXCL), os.replace podmienia
+    samą nazwę, więc żadne dowiązanie nie jest śledzone."""
+    fd, tymczasowy = tempfile.mkstemp(dir=katalog, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"przypomniano_przy": tokeny}, f)
+        os.replace(tymczasowy, plik_stanu)
+    except BaseException:
+        os.unlink(tymczasowy)
+        raise
+
+
 def katalog_stanu():
     """Prywatny katalog na liczniki przypomnień albo None, gdy jest podejrzany."""
     baza = os.environ.get("XDG_STATE_HOME")
@@ -327,37 +343,34 @@ def prompt_submit(dane):
         return
 
     sesja = re.sub(r"[^A-Za-z0-9_-]", "_", str(dane.get("session_id") or "brak"))[:100]
-    katalog = katalog_stanu()
-    if katalog is None:
-        return
-    plik_stanu = os.path.join(katalog, sesja + ".json")
+    # Licznik tylko ogranicza powtórki. Gdy nie da się go odczytać ani zapisać,
+    # przypominamy przy każdej wiadomości powyżej progu: lepiej za często niż wcale.
+    try:
+        katalog = katalog_stanu()
+    except Exception:
+        katalog = None
+    plik_stanu = os.path.join(katalog, sesja + ".json") if katalog else None
 
     if tokeny < prog:
         # Po kompakcji kontekst spada poniżej progu: licznik się zeruje.
-        if os.path.lexists(plik_stanu):
+        if plik_stanu and os.path.lexists(plik_stanu):
             os.remove(plik_stanu)
         return
 
-    ostatnio = None
-    try:
-        fd = os.open(plik_stanu, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, encoding="utf-8") as f:
-            ostatnio = json.load(f).get("przypomniano_przy")
-    except Exception:
-        pass
-    if isinstance(ostatnio, int) and ostatnio <= tokeny < ostatnio + KROK:
-        return
-
-    # Zapis atomowy: mkstemp tworzy nowy plik (O_EXCL), os.replace podmienia
-    # samą nazwę, więc żadne dowiązanie nie jest śledzone.
-    fd, tymczasowy = tempfile.mkstemp(dir=katalog, prefix=".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"przypomniano_przy": tokeny}, f)
-        os.replace(tymczasowy, plik_stanu)
-    except BaseException:
-        os.unlink(tymczasowy)
-        raise
+    if plik_stanu:
+        ostatnio = None
+        try:
+            fd = os.open(plik_stanu, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, encoding="utf-8") as f:
+                ostatnio = json.load(f).get("przypomniano_przy")
+        except Exception:
+            pass
+        if isinstance(ostatnio, int) and ostatnio <= tokeny < ostatnio + KROK:
+            return
+        try:
+            zapisz_licznik(katalog, plik_stanu, tokeny)
+        except Exception:
+            pass
     wypisz(
         "[Pamięć bota] Kontekst zajmuje ok. %d tokenów (próg %d): zanim przejdziesz do "
         "dalszej pracy, zaktualizuj %s/%s, bo kompakcja nastąpi automatycznie.\\n"
