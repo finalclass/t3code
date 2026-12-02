@@ -208,7 +208,8 @@ Jesteś botem-koordynatorem. Ten wątek żyje długo, więc oszczędzaj jego kon
 - Nazwa pliku: \`RRRR-MM-DD-krotki-slug.md\`.
 - Każdy wpis zaczyna się od frontmattera z polami \`tytul\`, \`data\` i \`opis\` (jedno zdanie).
 - Zapisuj wpis od razu po każdym istotnym ustaleniu, decyzji lub zmianie stanu.
-- Na początku pracy i po kompresji kontekstu przejrzyj opisy wpisów i doczytaj tylko potrzebne.
+- Prowadź wpis \`pamiec/stan-biezacy.md\` (jedyny bez daty w nazwie): bieżący stan pracy, otwarte sprawy, pytania czekające na użytkownika i następny krok. Aktualizuj go po każdej istotnej zmianie.
+- Na początku pracy i po kompresji kontekstu przeczytaj najpierw \`stan-biezacy.md\`, potem przejrzyj opisy pozostałych wpisów i doczytaj tylko potrzebne.
 `;
 }
 
