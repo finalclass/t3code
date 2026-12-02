@@ -223,7 +223,7 @@ Jesteś botem-koordynatorem. Ten wątek żyje długo, więc oszczędzaj jego kon
 - Prowadź wpis \`pamiec/stan-biezacy.md\` (jedyny bez daty w nazwie): bieżący stan pracy, otwarte sprawy, pytania czekające na użytkownika i następny krok. Aktualizuj go po każdej istotnej zmianie.
 - Trzymaj \`stan-biezacy.md\` krótki (najwyżej ok. 8 tys. znaków); szczegóły przenoś do osobnych wpisów.
 - Na początku pracy i po kompresji kontekstu przeczytaj najpierw \`stan-biezacy.md\`, potem przejrzyj opisy pozostałych wpisów i doczytaj tylko potrzebne.
-- Jeśli jest \`narzedzia/szukaj.py\`, do szukania konkretów w pamięci używaj \`python3 -I narzedzia/szukaj.py "słowa kluczowe"\` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje \`plik:linia\`.
+- Jeśli jest \`narzedzia/szukaj.py\`, do szukania konkretów w pamięci używaj \`python3 -IB narzedzia/szukaj.py "słowa kluczowe"\` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje \`plik:linia\`.
 `;
 }
 

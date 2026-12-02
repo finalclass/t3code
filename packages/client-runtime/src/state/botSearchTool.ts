@@ -10,7 +10,7 @@ export const BOT_SEARCH_TOOL_FILE = "narzedzia/szukaj.py";
 export const botSearchTool = `#!/usr/bin/env python3
 """Wyszukiwanie pełnotekstowe we wpisach pamięci bota (folder pamiec/).
 
-Użycie:  python3 -I narzedzia/szukaj.py "słowa zapytania" [-n 8]
+Użycie:  python3 -IB narzedzia/szukaj.py "słowa zapytania" [-n 8]
 
 Indeks powstaje przy każdym wywołaniu wyłącznie w pamięci: skrypt tylko czyta
 pliki .md z pamiec/ i niczego nie zapisuje na dysku.
@@ -31,6 +31,7 @@ import argparse
 import os
 import re
 import sqlite3
+import stat
 import sys
 import unicodedata
 
@@ -231,12 +232,22 @@ def rozwin_slowo(db, w, etykieta):
     return term
 
 
+def _klucz(tokeny, fraza):
+    """Klucz powtórzeń: formy dające to samo dokładne dopasowanie ("12" i 12) mają wspólny klucz."""
+    w = tokeny[-1]
+    if len(tokeny) > 1:
+        dokladne = len(w) < 3
+    else:
+        dokladne = len(w) <= 2 or (len(w) < 4 and any(c.isdigit() for c in w))
+    return (fraza or dokladne,) + tuple(tokeny)
+
+
 def parsuj_zapytanie(db, tekst, ostrzezenia):
     terminy, widziane = [], set()
     for fraza in re.findall(r'"([^"]+)"', tekst):
         tok = SLOWO_RE.findall(normalizuj(fraza))
-        if tok and (None,) + tuple(tok) not in widziane:
-            widziane.add((None,) + tuple(tok))
+        if tok and _klucz(tok, True) not in widziane:
+            widziane.add(_klucz(tok, True))
             t = Termin('"%s"' % fraza.strip())
             t.fraza = (tok, False)
             terminy.append(t)
@@ -254,7 +265,7 @@ def parsuj_zapytanie(db, tekst, ostrzezenia):
     bez_stop = [(e, c) for e, c in surowe if not (len(c) == 1 and c[0] in STOP)]
     if bez_stop or terminy:
         surowe = bez_stop
-    surowe = [(e, c) for e, c in surowe if tuple(c) not in widziane and not widziane.add(tuple(c))]
+    surowe = [(e, c) for e, c in surowe if _klucz(c, False) not in widziane and not widziane.add(_klucz(c, False))]
     if len(terminy) + len(surowe) > MAKS_TERMINOW:
         ostrzezenia.append("użyto pierwszych %d z %d słów zapytania" % (MAKS_TERMINOW, len(terminy) + len(surowe)))
         terminy = terminy[:MAKS_TERMINOW]
@@ -450,13 +461,18 @@ def skanuj(katalog_pamieci):
             p = os.path.join(korzen, n)
             if not n.startswith(".") and n.endswith(".md") and os.path.isfile(p):
                 pliki.append(os.path.relpath(p, katalog_pamieci))
-    return pliki
+    return sorted(pliki)
 
 
 def _dodaj_plik(db, katalog_pamieci, sciezka, ostrzezenia):
     blad = None
     try:
-        with open(os.path.join(katalog_pamieci, sciezka), "rb") as f:
+        # O_NONBLOCK: plik podmieniony po skanie na FIFO nie zawiesi otwarcia
+        fd = os.open(os.path.join(katalog_pamieci, sciezka), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                ostrzezenia.append("pominięto %s (to nie jest zwykły plik)" % sciezka)
+                return
             surowe = f.read()
         tekst = surowe.decode("utf-8", errors="replace").lstrip("\\ufeff").replace("\\x00", "")
         tytul, data, opis, sekcje = parsuj_wpis(tekst, os.path.basename(sciezka))

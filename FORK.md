@@ -95,7 +95,8 @@ New files (all of the logic):
   compaction they give a Claude bot its `pamiec/stan-biezacy.md` again.
 - `packages/client-runtime/src/state/botSearchTool.ts`: the memory search tool `narzedzia/szukaj.py`,
   verbatim (Python standard library only). Each call builds an SQLite FTS5 index of `pamiec/*.md`
-  in memory, searches it and exits; it reads the entries and writes no file.
+  in memory, searches it and exits; it reads the entries and writes no file. Bots run it as
+  `python3 -IB narzedzia/szukaj.py "…"`; `-B` keeps Python from writing `__pycache__`.
 - `apps/web/src/components/bots/useBots.ts`: hooks that feed the sidebar and strip.
 - `apps/web/src/components/bots/BotStrip.tsx`: the icon row.
 - `apps/web/src/components/bots/AddBotDialog.tsx`: the dialog and its open/close store.

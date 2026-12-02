@@ -322,7 +322,7 @@ describe("bot files", () => {
   it("points the bot to the search tool after the current-state rule", () => {
     const [agents] = botFiles("Cosmos");
     const rule =
-      '- Jeśli jest `narzedzia/szukaj.py`, do szukania konkretów w pamięci używaj `python3 -I narzedzia/szukaj.py "słowa kluczowe"` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje `plik:linia`.\n';
+      '- Jeśli jest `narzedzia/szukaj.py`, do szukania konkretów w pamięci używaj `python3 -IB narzedzia/szukaj.py "słowa kluczowe"` (podawaj też synonimy i inne formy słów) i doczytuj tylko wskazane sekcje `plik:linia`.\n';
     const currentState = "przeczytaj najpierw `stan-biezacy.md`";
     expect(agents.contents).toContain(rule);
     expect(agents.contents).toContain(currentState);
@@ -349,7 +349,7 @@ describe("bot files", () => {
       "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
     expect(sha256(botSearchTool)).toBe(
-      "883226fd83a47953c31941159b709e6717ade101114ab11ce268ec075ac5b58a",
+      "6f613f66ed460a1ee7a194982ec266bc2280bcb832d45534ca0859c204df6366",
     );
   });
 
@@ -381,7 +381,7 @@ describe("bot files", () => {
       const before = listFiles();
       const search = NodeChildProcess.spawnSync(
         "python3",
-        ["-I", NodePath.join(bot, "narzedzia", "szukaj.py"), "kompakcja"],
+        ["-IB", NodePath.join(bot, "narzedzia", "szukaj.py"), "kompakcja"],
         { encoding: "utf8" },
       );
       expect(search.stderr).toBe("");
