@@ -1,0 +1,48 @@
+import {
+  botsRootFor,
+  botThreadKeys,
+  isBotProject,
+  resolveBots,
+  withoutBotThreads,
+} from "@t3tools/client-runtime/state/bots";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId } from "@t3tools/contracts";
+
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+
+function useBotsRootFor() {
+  const serverConfigs = useServerConfigs();
+  return (environmentId: EnvironmentId) =>
+    botsRootFor(serverConfigs.get(environmentId)?.newProjectsRoot);
+}
+
+export function useBots() {
+  const projects = useProjects();
+  const threads = useQuietThreadShells();
+  return resolveBots({ projects, threads, botsRootFor: useBotsRootFor() });
+}
+
+/** The sidebar's thread lists without each bot's own thread, which the bot strip shows. */
+export function useWithoutBotThreads(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyArray<EnvironmentThreadShell> {
+  return withoutBotThreads(threads, botThreadKeys(useBots()));
+}
+
+/** The sidebar's project filter leaves out groups made only of bot projects. */
+export function withoutBotGroups<TGroup extends Pick<SidebarProjectSnapshot, "memberProjects">>(
+  groups: ReadonlyArray<TGroup>,
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly newProjectsRoot?: string }>,
+): TGroup[] {
+  return groups.filter(
+    (group) =>
+      group.memberProjects.length === 0 ||
+      !group.memberProjects.every((project) =>
+        isBotProject(
+          project,
+          botsRootFor(serverConfigs.get(project.environmentId)?.newProjectsRoot),
+        ),
+      ),
+  );
+}
