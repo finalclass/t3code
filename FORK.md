@@ -20,8 +20,8 @@ client runs against an unmodified v0.1.13 server.
   project, such as its delegated children, stay in the list as usual.
 - **Project filter.** The sidebar's project filter does not offer bot projects. Bots stay reachable
   from Settings → Projects, or by right-clicking the icon.
-  Known gap: a filter that already points at a bot project (for example from a thread's project
-  chip) keeps filtering while the picker reads "All projects".
+  A stored filter that points at a bot project (for example from a thread's project chip) is
+  ignored and reads as "All projects", the same way a filter on a removed project does.
 - **Add bot.** The dialog opens from the strip's `+` or from the command palette entry "Add bot". It
   asks for a name, an icon (the stock project icon picker) and an environment (the stock environment
   list, primary first). The chosen environment is held: if it disconnects while the dialog is open,
@@ -86,12 +86,12 @@ New files (all of the logic):
 
 Upstream files touched (keep these in mind when rebasing):
 
-| File                                         | Lines   | Why                                                                                                                                                                                                                                            |
-| -------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src/components/Sidebar.tsx`        | +5 / −2 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps `projectGroups` with `withoutBotGroups` in the project filter. Renders `<BotStrip />` under the thread header. |
-| `apps/web/src/components/CommandPalette.tsx` | +2      | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                             |
-| `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                |
-| `packages/client-runtime/package.json`       | +4      | Export entry for `./state/bots`.                                                                                                                                                                                                               |
+| File                                         | Lines   | Why                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src/components/Sidebar.tsx`        | +6 / −3 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps `projectGroups` with `withoutBotGroups` in the project filter options and in the stored-scope resolution. Renders `<BotStrip />` under the thread header. |
+| `apps/web/src/components/CommandPalette.tsx` | +2      | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                                                                        |
+| `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                           |
+| `packages/client-runtime/package.json`       | +4      | Export entry for `./state/bots`.                                                                                                                                                                                                                                                          |
 
 New UI strings are wrapped for gt-react, but the translation catalogs were not regenerated, to avoid
 touching ten upstream JSON files. They render in English in every locale. The first message and the
