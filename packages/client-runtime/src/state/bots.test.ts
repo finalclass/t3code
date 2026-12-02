@@ -259,13 +259,32 @@ describe("bot files", () => {
   const hasPython =
     NodeChildProcess.spawnSync("python3", ["-I", "-c", ""], { stdio: "ignore" }).status === 0;
 
-  it("writes the instructions, the memory folder and the Claude memory hooks", () => {
+  it("lists the instructions, the memory folder and the Claude memory hooks", () => {
     expect(botFiles("Cosmos")).toEqual([
       { relativePath: "AGENTS.md", contents: expect.stringContaining("# Bot: Cosmos") },
       { relativePath: "pamiec/.gitkeep", contents: "" },
       { relativePath: ".claude/settings.json", contents: botClaudeSettings },
       { relativePath: ".claude/hooks/pamiec.py", contents: botClaudeMemoryHook },
     ]);
+  });
+
+  it("writes only the hook files that are missing", () => {
+    const files = botFiles("Cosmos");
+    const file = { kind: "file" } as const;
+    const onDisk = files.map((entry) =>
+      entry.relativePath === ".claude/hooks/pamiec.py" ? null : file,
+    );
+    expect(botFilePlan({ files, onDisk, canWrite: true })).toEqual({
+      write: [{ relativePath: ".claude/hooks/pamiec.py", contents: botClaudeMemoryHook }],
+      fallback: [],
+    });
+  });
+
+  it("asks the bot to keep its current-state entry short", () => {
+    const [agents] = botFiles("Cosmos");
+    expect(agents.contents).toContain(
+      "- Trzymaj `stan-biezacy.md` krótki (najwyżej ok. 8 tys. znaków); szczegóły przenoś do osobnych wpisów.\n",
+    );
   });
 
   it("keeps the Claude settings valid, with the compaction window and the hooks", () => {
@@ -285,7 +304,7 @@ describe("bot files", () => {
       "6c32dbe200d216f8cc91986c6fe9f920eb25dcfa9905d988c7b96b4038cd0ac1",
     );
     expect(sha256(botClaudeMemoryHook)).toBe(
-      "230504102398387628ceee14d34528bbb0256b95f50dec9a988958e9c37324a0",
+      "743603dfa657437cc0761b2568486d725d494c20330cc31af8eafb8250433db8",
     );
   });
 
