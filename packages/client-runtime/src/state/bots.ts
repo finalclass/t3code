@@ -6,6 +6,12 @@ import {
 } from "@t3tools/contracts";
 import { foldLatinDiacritics } from "@t3tools/shared/path";
 
+import {
+  BOT_CLAUDE_MEMORY_HOOK_FILE,
+  BOT_CLAUDE_SETTINGS_FILE,
+  botClaudeMemoryHook,
+  botClaudeSettings,
+} from "./botClaudeHooks.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./models.ts";
 
 /** Bots live in `<T3 home>/boty/<slug>`. */
@@ -181,6 +187,8 @@ export function botFiles(name: string) {
   return [
     { relativePath: "AGENTS.md", contents: botAgentsFile(name) },
     { relativePath: BOT_MEMORY_KEEP_FILE, contents: "" },
+    { relativePath: BOT_CLAUDE_SETTINGS_FILE, contents: botClaudeSettings },
+    { relativePath: BOT_CLAUDE_MEMORY_HOOK_FILE, contents: botClaudeMemoryHook },
   ] as const;
 }
 
@@ -209,6 +217,7 @@ Jesteś botem-koordynatorem. Ten wątek żyje długo, więc oszczędzaj jego kon
 - Każdy wpis zaczyna się od frontmattera z polami \`tytul\`, \`data\` i \`opis\` (jedno zdanie).
 - Zapisuj wpis od razu po każdym istotnym ustaleniu, decyzji lub zmianie stanu.
 - Prowadź wpis \`pamiec/stan-biezacy.md\` (jedyny bez daty w nazwie): bieżący stan pracy, otwarte sprawy, pytania czekające na użytkownika i następny krok. Aktualizuj go po każdej istotnej zmianie.
+- Trzymaj \`stan-biezacy.md\` krótki (najwyżej ok. 8 tys. znaków); szczegóły przenoś do osobnych wpisów.
 - Na początku pracy i po kompresji kontekstu przeczytaj najpierw \`stan-biezacy.md\`, potem przejrzyj opisy pozostałych wpisów i doczytaj tylko potrzebne.
 `;
 }

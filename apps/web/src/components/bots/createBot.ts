@@ -145,6 +145,16 @@ function noModelError() {
   });
 }
 
+const FENCE_LANGUAGES: Readonly<Record<string, string>> = {
+  json: "json",
+  md: "markdown",
+  py: "python",
+};
+
+function fenceLanguage(relativePath: string): string {
+  return FENCE_LANGUAGES[relativePath.split(".").pop() ?? ""] ?? "";
+}
+
 /**
  * The files the bot's first message asks the agent to create because the client could not. The
  * client may not know whether they exist, so the agent creates each only if it is missing.
@@ -162,7 +172,7 @@ function fileFallbackInstruction(name: string, files: ReadonlyArray<string>): st
         ? [
             `${index + 1}. \`${relativePath}\`, jeśli nie istnieje, z poniższą treścią (bez zmian):`,
             "",
-            "````markdown",
+            "````" + fenceLanguage(relativePath),
             contents.trimEnd(),
             "````",
             "",

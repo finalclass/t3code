@@ -1,8 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off - The hook tests hash the files and run Python on the hook.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { botClaudeMemoryHook, botClaudeSettings } from "./botClaudeHooks.ts";
 import {
   botFilePlan,
+  botFiles,
   botFolderInUse,
   botFolderName,
   botFolderTaken,
@@ -244,5 +250,52 @@ describe("bot file plan", () => {
       write: [],
       fallback: files,
     });
+  });
+});
+
+describe("bot files", () => {
+  const sha256 = (text: string) =>
+    NodeCrypto.createHash("sha256").update(text, "utf8").digest("hex");
+  const hasPython =
+    NodeChildProcess.spawnSync("python3", ["-I", "-c", ""], { stdio: "ignore" }).status === 0;
+
+  it("writes the instructions, the memory folder and the Claude memory hooks", () => {
+    expect(botFiles("Cosmos")).toEqual([
+      { relativePath: "AGENTS.md", contents: expect.stringContaining("# Bot: Cosmos") },
+      { relativePath: "pamiec/.gitkeep", contents: "" },
+      { relativePath: ".claude/settings.json", contents: botClaudeSettings },
+      { relativePath: ".claude/hooks/pamiec.py", contents: botClaudeMemoryHook },
+    ]);
+  });
+
+  it("keeps the Claude settings valid, with the compaction window and the hooks", () => {
+    const settings = JSON.parse(botClaudeSettings) as Record<string, unknown>;
+    expect(settings).toHaveProperty("autoCompactWindow");
+    expect(settings).toHaveProperty("hooks");
+    expect(Object.keys(settings.hooks as object)).toEqual([
+      "SessionStart",
+      "PreCompact",
+      "UserPromptSubmit",
+    ]);
+  });
+
+  // The sums of the reference files the hooks were tested with. Update them with the constants.
+  it("embeds the hook files without losing a character", () => {
+    expect(sha256(botClaudeSettings)).toBe(
+      "6c32dbe200d216f8cc91986c6fe9f920eb25dcfa9905d988c7b96b4038cd0ac1",
+    );
+    expect(sha256(botClaudeMemoryHook)).toBe(
+      "230504102398387628ceee14d34528bbb0256b95f50dec9a988958e9c37324a0",
+    );
+  });
+
+  it.skipIf(!hasPython)("embeds a memory hook that Python compiles", () => {
+    const compiled = NodeChildProcess.spawnSync(
+      "python3",
+      ["-I", "-c", "import sys; compile(sys.stdin.read(), 'pamiec.py', 'exec')"],
+      { input: botClaudeMemoryHook, encoding: "utf8" },
+    );
+    expect(compiled.stderr).toBe("");
+    expect(compiled.status).toBe(0);
   });
 });
