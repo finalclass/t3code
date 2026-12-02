@@ -349,7 +349,7 @@ describe("bot files", () => {
       "29a44aaf184b9438c7ed1916d5e733de0e00ddeb6ba81a6c83705827fbbefbb1",
     );
     expect(sha256(botSearchTool)).toBe(
-      "a951f3d87f40f9c9dd234ee5a8725cee318b16bb4760181b0f9635d593d85395",
+      "518da3ab75666273cc91e79a43d4069bfd35ce1d0ee66fbedab3cbe6ced33146",
     );
   });
 
