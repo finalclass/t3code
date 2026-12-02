@@ -1,8 +1,5 @@
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { Bot } from "@t3tools/client-runtime/state/bots";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -12,13 +9,16 @@ import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/th
 import { useRouter } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { PlusIcon } from "lucide-react";
+import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { useHandleNewThread } from "../../hooks/useHandleNewThread";
+import { m } from "../../i18n/messages";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
-import { useQuietThreadShells } from "../../state/entities";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
+import { olderSettledThreads } from "../../state/threads";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useUiStateStore } from "../../uiStateStore";
@@ -26,7 +26,9 @@ import { ProjectFavicon } from "../ProjectFavicon";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebar } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
 import { openAddBotDialog } from "./AddBotDialog";
+import { finishBot, isAddBotError } from "./createBot";
 import { useBots } from "./useBots";
 
 const DOT_CLASS_NAME = {
@@ -49,16 +51,9 @@ const BUTTON_CLASS_NAME =
 /** Bots as one row of icons above the thread list; renders nothing until a bot exists. */
 export function BotStrip() {
   const gt = useGT();
-  const messages = useMessages();
-  const router = useRouter();
   const bots = useBots();
   const threads = useQuietThreadShells();
   const environments = useEnvironmentIdentities();
-  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
-  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
-  const { handleNewThread } = useHandleNewThread();
-  const { isMobile, setOpenMobile } = useSidebar();
   const routeTarget = useShownThreadRouteTarget().shownTarget;
   if (bots.length === 0) return null;
 
@@ -71,91 +66,27 @@ export function BotStrip() {
   );
   const showEnvironment = environments.length > 1;
 
-  const openBot = (bot: Bot) => {
-    if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) clearSelection();
-    if (isMobile) setOpenMobile(false);
-    if (bot.thread === null) {
-      void handleNewThread(scopeProjectRef(bot.project.environmentId, bot.project.id));
-      return;
-    }
-    void router.navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(bot.thread.environmentId, bot.thread.id)),
-    });
-  };
-  const openBotSettings = (bot: Bot) => {
-    if (isMobile) setOpenMobile(false);
-    void router.navigate({
-      to: "/projects/$projectKey",
-      params: { projectKey: deriveLogicalProjectKeyFromSettings(bot.project, groupingSettings) },
-    });
-  };
-
   return (
     <nav
       aria-label={gt("Bots")}
       className="mt-1 flex items-center gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {bots.map((bot) => {
-        const thread = bot.thread;
-        const threadKey =
-          thread === null ? null : scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-        const isOpen = threadKey !== null && threadKey === openThreadKey;
-        const dot =
-          thread === null || threadKey === null
-            ? null
-            : resolveSidebarFolderDot([
-                {
-                  ...thread,
-                  lastVisitedAt: resolveThreadLastVisitedAt(
-                    thread.lastVisitedAt,
-                    localLastVisitedAtById[threadKey],
-                  ),
-                },
-              ]);
         const environmentLabel = environmentLabelById.get(bot.project.environmentId) ?? null;
-        const label =
-          showEnvironment && environmentLabel !== null
-            ? gt("{bot} on {environment}", {
-                bot: bot.project.title,
-                environment: environmentLabel,
-              })
-            : bot.project.title;
         return (
-          <SharedTooltipTrigger
+          <BotButton
             key={bot.key}
-            label={label}
-            side="bottom"
-            render={
-              <button
-                type="button"
-                data-testid="sidebar-bot"
-                aria-current={isOpen ? "page" : undefined}
-                aria-label={dot ? `${label}, ${messages(DOT_LABEL[dot])}` : label}
-                onClick={() => openBot(bot)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  openBotSettings(bot);
-                }}
-                className={cn(
-                  BUTTON_CLASS_NAME,
-                  isOpen &&
-                    "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-                )}
-              />
+            bot={bot}
+            openThreadKey={openThreadKey}
+            label={
+              showEnvironment && environmentLabel !== null
+                ? gt("{bot} on {environment}", {
+                    bot: bot.project.title,
+                    environment: environmentLabel,
+                  })
+                : bot.project.title
             }
-          >
-            <ProjectFavicon project={bot.project} className="size-4" />
-            {dot ? (
-              <span
-                aria-hidden
-                className={cn(
-                  "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full ring-2 ring-sidebar",
-                  DOT_CLASS_NAME[dot],
-                )}
-              />
-            ) : null}
-          </SharedTooltipTrigger>
+          />
         );
       })}
       <SharedTooltipTrigger
@@ -176,5 +107,125 @@ export function BotStrip() {
         <PlusIcon className="size-4" />
       </SharedTooltipTrigger>
     </nav>
+  );
+}
+
+async function startBot(bot: Bot): Promise<boolean> {
+  try {
+    await finishBot({
+      environmentId: bot.project.environmentId,
+      projectId: bot.project.id,
+      name: bot.project.title,
+      icon: null,
+    });
+    return true;
+  } catch (cause) {
+    toastManager.add({
+      type: "error",
+      title: m(msg("Couldn't start the bot")),
+      description: isAddBotError(cause)
+        ? cause.message
+        : (thrownErrorMessage(cause, m) ?? m(msg("An error occurred."))),
+    });
+    return false;
+  }
+}
+
+function BotButton({
+  bot,
+  label,
+  openThreadKey,
+}: {
+  readonly bot: Bot;
+  readonly label: string;
+  readonly openThreadKey: string | null;
+}) {
+  const messages = useMessages();
+  const router = useRouter();
+  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
+  const { isMobile, setOpenMobile } = useSidebar();
+  const threadRef = scopeThreadRef(bot.project.environmentId, bot.threadId);
+  const threadKey = scopedThreadKey(threadRef);
+  // Only this bot's shell, so other threads' updates do not repaint its status.
+  const thread = useQuietThreadShell(threadRef);
+  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const [starting, setStarting] = useState(false);
+  const isOpen = threadKey === openThreadKey;
+  const dot =
+    thread === null
+      ? null
+      : resolveSidebarFolderDot([
+          {
+            ...thread,
+            lastVisitedAt: resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
+          },
+        ]);
+
+  const openThread = () =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  const openBot = async () => {
+    if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) clearSelection();
+    if (isMobile) setOpenMobile(false);
+    // A settled thread below the snapshot's cut has no shell here; it may be this bot's.
+    const unloaded = appAtomRegistry
+      .get(olderSettledThreads.olderSettledAtom(bot.project.environmentId))
+      ?.counts.get(bot.project.id);
+    if (thread !== null || (unloaded ?? 0) > 0) {
+      await openThread();
+      return;
+    }
+    // A bot whose setup stopped before its thread started: finish it rather than open a draft.
+    setStarting(true);
+    const started = await startBot(bot);
+    setStarting(false);
+    if (started) await openThread();
+  };
+  const openBotSettings = () => {
+    if (isMobile) setOpenMobile(false);
+    void router.navigate({
+      to: "/projects/$projectKey",
+      params: { projectKey: deriveLogicalProjectKeyFromSettings(bot.project, groupingSettings) },
+    });
+  };
+
+  return (
+    <SharedTooltipTrigger
+      label={label}
+      side="bottom"
+      render={
+        <button
+          type="button"
+          data-testid="sidebar-bot"
+          disabled={starting}
+          aria-current={isOpen ? "page" : undefined}
+          aria-label={dot ? `${label}, ${messages(DOT_LABEL[dot])}` : label}
+          onClick={() => void openBot()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            openBotSettings();
+          }}
+          className={cn(
+            BUTTON_CLASS_NAME,
+            isOpen &&
+              "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70",
+          )}
+        />
+      }
+    >
+      <ProjectFavicon project={bot.project} className="size-4" />
+      {dot ? (
+        <span
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full ring-2 ring-sidebar",
+            DOT_CLASS_NAME[dot],
+          )}
+        />
+      ) : null}
+    </SharedTooltipTrigger>
   );
 }

@@ -8,7 +8,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import { useProjects, useServerConfigs } from "../../state/entities";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 
 function useBotsRootFor() {
@@ -17,17 +17,18 @@ function useBotsRootFor() {
     botsRootFor(serverConfigs.get(environmentId)?.newProjectsRoot);
 }
 
+/** Read from projects alone, so thread updates never resolve bots again. */
 export function useBots() {
   const projects = useProjects();
-  const threads = useQuietThreadShells();
-  return resolveBots({ projects, threads, botsRootFor: useBotsRootFor() });
+  return resolveBots({ projects, botsRootFor: useBotsRootFor() });
 }
 
 /** The sidebar's thread lists without each bot's own thread, which the bot strip shows. */
 export function useWithoutBotThreads(
   threads: ReadonlyArray<EnvironmentThreadShell>,
 ): ReadonlyArray<EnvironmentThreadShell> {
-  return withoutBotThreads(threads, botThreadKeys(useBots()));
+  const keys = botThreadKeys(useBots());
+  return withoutBotThreads(threads, keys);
 }
 
 /** The sidebar's project filter leaves out groups made only of bot projects. */

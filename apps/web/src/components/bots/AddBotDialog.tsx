@@ -5,6 +5,7 @@ import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ProjectIconOverride,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -32,7 +33,7 @@ import {
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { botNameProblem, createBot, isAddBotError } from "./createBot";
+import { botNameProblem, createBotProject, finishBot, isAddBotError } from "./createBot";
 
 const ProjectIconPickerDialog = lazy(() =>
   import("../settings/ProjectIconPickerDialog").then((module) => ({
@@ -59,12 +60,11 @@ function defaultBotIcon(name: string): ProjectIconOverride {
   return { kind: "lucide", name: "bot", color: deriveProjectIdentity(name || "bot").color };
 }
 
-/** The environments a project can be added to, primary first, as the Add project flow lists them. */
+/** The environments, primary first, as the Add project flow lists them; `available` can take a project. */
 function useBotEnvironmentOptions() {
   const messages = useMessages();
   const { environments } = useEnvironments();
   return environments
-    .filter((environment) => canCreateProjectInEnvironment(environment.connection.phase))
     .map((environment) => {
       const isPrimary = environment.entry.target._tag === "PrimaryConnectionTarget";
       return {
@@ -74,6 +74,7 @@ function useBotEnvironmentOptions() {
           messages,
         ),
         isPrimary,
+        available: canCreateProjectInEnvironment(environment.connection.phase),
         machine: resolveEnvironmentMachineKind(environment.serverConfig),
         status: connectionStatusText(environment.connection, messages),
       };
@@ -91,18 +92,26 @@ function AddBotDialog() {
   const gt = useGT();
   const id = useId();
   const navigate = useNavigate();
-  const environmentOptions = useBotEnvironmentOptions();
+  const allEnvironmentOptions = useBotEnvironmentOptions();
+  const firstAvailableId =
+    allEnvironmentOptions.find((option) => option.available)?.environmentId ?? null;
   const [name, setName] = useState("");
   const [icon, setIcon] = useState<ProjectIconOverride | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [chosenEnvironmentId, setChosenEnvironmentId] = useState<EnvironmentId | null>(null);
+  // Held from the start, so a disconnect never moves the bot to another machine unseen.
+  const [chosenEnvironmentId, setChosenEnvironmentId] = useState(firstAvailableId);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set once the project exists, so a retry finishes that project instead of making another.
+  const [createdProjectId, setCreatedProjectId] = useState<ProjectId | null>(null);
+  const selectedEnvironmentId = chosenEnvironmentId ?? firstAvailableId;
+  const environmentOptions = allEnvironmentOptions.filter(
+    (option) => option.available || option.environmentId === selectedEnvironmentId,
+  );
   const environment =
-    environmentOptions.find((option) => option.environmentId === chosenEnvironmentId) ??
-    environmentOptions[0] ??
-    null;
+    environmentOptions.find((option) => option.environmentId === selectedEnvironmentId) ?? null;
   const environmentId = environment?.environmentId ?? null;
+  const environmentUnavailable = environment !== null && !environment.available;
   const shownIcon = icon ?? defaultBotIcon(name.trim());
   const projects = useProjects();
   const { environments } = useEnvironments();
@@ -114,20 +123,30 @@ function AddBotDialog() {
     projects,
   });
   const nameError =
-    check.problem === "taken"
-      ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
-      : check.problem === "no-folder-name"
-        ? gt("Use at least one letter or digit in the name.")
-        : check.problem === "no-home" && environmentId !== null
-          ? gt("This environment doesn't say where its T3 Code home is.")
-          : null;
+    createdProjectId !== null
+      ? null
+      : check.problem === "taken"
+        ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
+        : check.problem === "no-folder-name"
+          ? gt("Use at least one letter or digit in the name.")
+          : check.problem === "no-home" && environmentId !== null
+            ? gt("This environment doesn't say where its T3 Code home is.")
+            : null;
+
+  const canSubmit =
+    (createdProjectId !== null || check.problem === null) &&
+    environmentId !== null &&
+    !environmentUnavailable &&
+    !submitting;
 
   const submit = async () => {
-    if (check.problem !== null || environmentId === null || submitting) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     try {
-      const threadRef = await createBot({ name, icon: shownIcon, environmentId });
+      const projectId = createdProjectId ?? (await createBotProject({ name, environmentId }));
+      setCreatedProjectId(projectId);
+      const threadRef = await finishBot({ environmentId, projectId, name, icon: shownIcon });
       closeAddBotDialog();
       await navigate({
         to: "/$environmentId/$threadId",
@@ -195,6 +214,7 @@ function AddBotDialog() {
                     id={`${id}-name`}
                     autoFocus
                     required
+                    disabled={createdProjectId !== null}
                     value={name}
                     aria-invalid={nameError !== null}
                     onChange={(event) => {
@@ -215,6 +235,7 @@ function AddBotDialog() {
                 {environmentOptions.length > 1 ? (
                   <Select
                     value={environmentId}
+                    disabled={createdProjectId !== null}
                     onValueChange={(value) => {
                       if (value) setChosenEnvironmentId(value);
                     }}
@@ -231,7 +252,11 @@ function AddBotDialog() {
                     </SelectTrigger>
                     <SelectPopup>
                       {environmentOptions.map((option) => (
-                        <SelectItem key={option.environmentId} value={option.environmentId}>
+                        <SelectItem
+                          key={option.environmentId}
+                          value={option.environmentId}
+                          disabled={!option.available}
+                        >
                           <span className="inline-flex items-center gap-1.5">
                             <EnvironmentMachineIcon kind={option.machine} className="size-3" />
                             {option.label}
@@ -253,7 +278,20 @@ function AddBotDialog() {
                     </span>
                   </span>
                 )}
+                {environmentUnavailable && environment ? (
+                  <p className="text-destructive-foreground text-xs">
+                    {gt("{environment} is not connected ({status}). Wait for it or pick another.", {
+                      environment: environment.label,
+                      status: environment.status,
+                    })}
+                  </p>
+                ) : null}
               </div>
+              {createdProjectId !== null ? (
+                <p className="text-muted-foreground text-sm">
+                  <T>The bot's project exists. Retrying finishes its setup.</T>
+                </p>
+              ) : null}
               {error ? <p className="text-destructive-foreground text-sm">{error}</p> : null}
             </div>
           </DialogPanel>
@@ -266,8 +304,14 @@ function AddBotDialog() {
             >
               <T>Cancel</T>
             </Button>
-            <Button type="submit" disabled={check.problem !== null || submitting}>
-              {submitting ? <T>Adding…</T> : <T>Add bot</T>}
+            <Button type="submit" disabled={!canSubmit}>
+              {submitting ? (
+                <T>Adding…</T>
+              ) : createdProjectId !== null ? (
+                <T>Retry</T>
+              ) : (
+                <T>Add bot</T>
+              )}
             </Button>
           </DialogFooter>
         </form>

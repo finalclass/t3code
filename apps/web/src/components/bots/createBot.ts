@@ -1,17 +1,23 @@
 import {
-  BOT_MEMORY_KEEP_FILE,
-  botAgentsFile,
+  botFiles,
   botFirstMessage,
+  botFolderInUse,
   botFolderName,
   botFolderTaken,
   botsRootFor,
+  botThreadIdFor,
   botWorkspaceRoot,
 } from "@t3tools/client-runtime/state/bots";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  executeAtomQuery,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthFilesystemReadScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -27,17 +33,19 @@ import { msg } from "gt-react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { m } from "../../i18n/messages";
-import { newMessageId, newProjectId, newThreadId } from "../../lib/utils";
+import { newMessageId, newProjectId } from "../../lib/utils";
 import {
   resolveDefaultProviderModelSelection,
   resolveProjectDefaultProviderModelSelection,
 } from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { readProjects, waitForProject } from "../../state/entities";
+import { readProjects, readThreadShell, waitForProject } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
+import { filesystemEnvironment } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
+import { toastManager } from "../ui/toast";
 
 class AddBotError extends Schema.TaggedError<AddBotError>()("AddBotError", {
   message: Schema.String,
@@ -115,27 +123,56 @@ async function run<W, A, E>(
   return runAtomCommand(appAtomRegistry, command, value, { label, reportFailure: false });
 }
 
-/** The files the bot's first message asks the agent to write when the client could not. */
-function fileFallbackInstruction(name: string): string {
-  return [
-    "",
-    "",
-    "Najpierw utwórz w katalogu roboczym dokładnie te pliki:",
-    `1. \`AGENTS.md\` z poniższą treścią (bez zmian):`,
-    "",
-    "````markdown",
-    botAgentsFile(name).trimEnd(),
-    "````",
-    "",
-    `2. Pusty plik \`${BOT_MEMORY_KEEP_FILE}\`.`,
-  ].join("\n");
+function reportStepFailure(title: string, failure: Parameters<typeof failureText>[0]) {
+  toastManager.add({ type: "error", title, description: failureText(failure) });
 }
 
-export async function createBot(input: {
+/** What is on disk at each path, or null when nothing is; null overall when it can't be read. */
+async function readOnDisk(environmentId: EnvironmentId, paths: ReadonlyArray<string>) {
+  if (!readEnvironmentScope(environmentId, AuthFilesystemReadScope)) return null;
+  const result = await executeAtomQuery(
+    appAtomRegistry,
+    filesystemEnvironment.getMetadata({ environmentId, input: { paths: [...paths] } }),
+    { label: "Add bot: check folder", reportFailure: false, refresh: true },
+  );
+  return result._tag === "Success" ? result.value.entries : null;
+}
+
+function noModelError() {
+  return new AddBotError({
+    message: m(msg("No model is available on that environment to start the bot.")),
+  });
+}
+
+/** The files the bot's first message asks the agent to write because the client could not. */
+function fileFallbackInstruction(name: string, files: ReadonlyArray<string>): string {
+  const lines = ["", "", "Najpierw utwórz w katalogu roboczym dokładnie te pliki:"];
+  files.forEach((relativePath, index) => {
+    const contents = botFiles(name).find((file) => file.relativePath === relativePath)?.contents;
+    lines.push(
+      ...(contents
+        ? [
+            `${index + 1}. \`${relativePath}\` z poniższą treścią (bez zmian):`,
+            "",
+            "````markdown",
+            contents.trimEnd(),
+            "````",
+            "",
+          ]
+        : [`${index + 1}. Pusty plik \`${relativePath}\`.`]),
+    );
+  });
+  return lines.join("\n").trimEnd();
+}
+
+/**
+ * Creates the bot's project in an empty folder. Everything after it is `finishBot`, which a retry
+ * runs again on the same project.
+ */
+export async function createBotProject(input: {
   readonly name: string;
-  readonly icon: ProjectIconOverride | null;
   readonly environmentId: EnvironmentId;
-}): Promise<ScopedThreadRef> {
+}): Promise<ProjectId> {
   const { environmentId } = input;
   const name = input.name.trim();
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
@@ -156,6 +193,29 @@ export async function createBot(input: {
     });
   }
   const projectId = newProjectId();
+  if (botModelSelection(environmentId, projectId)?.modelSelection == null) throw noModelError();
+  const onDisk = await readOnDisk(environmentId, [check.workspaceRoot]);
+  if (onDisk === null) {
+    throw new AddBotError({
+      message: m(msg("Couldn't check that the bot's folder is free on that environment.")),
+    });
+  }
+  if (
+    botFolderInUse({
+      projects: readProjects(),
+      environmentId,
+      workspaceRoot: check.workspaceRoot,
+      onDisk: onDisk[0] ?? null,
+    })
+  ) {
+    throw new AddBotError({
+      message: m(
+        msg("The folder {folder} already exists. Pick another name or move the folder away.", {
+          folder: check.workspaceRoot,
+        }),
+      ),
+    });
+  }
   const created = await run(
     projectEnvironment.create,
     {
@@ -172,44 +232,73 @@ export async function createBot(input: {
   );
   if (created._tag === "Failure") throw new AddBotError({ message: failureText(created) });
   await waitForProject(scopeProjectRef(environmentId, projectId));
+  return projectId;
+}
+
+/**
+ * Sets the icon, writes the missing files and starts the bot's thread unless it exists. Safe to
+ * run again on a bot whose setup stopped part way.
+ */
+export async function finishBot(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  readonly icon: ProjectIconOverride | null;
+}): Promise<ScopedThreadRef> {
+  const { environmentId, projectId } = input;
+  const name = input.name.trim();
+  const threadRef = scopeThreadRef(environmentId, botThreadIdFor(projectId));
+  const workspaceRoot = readProjects().find(
+    (project) => project.environmentId === environmentId && project.id === projectId,
+  )?.workspaceRoot;
+  if (workspaceRoot === undefined) {
+    throw new AddBotError({ message: m(msg("The bot's project is gone.")) });
+  }
   if (input.icon !== null) {
-    // The bot works without its icon, so a failed update leaves the automatic one.
-    await run(
+    const updated = await run(
       projectEnvironment.update,
       { environmentId, input: { projectId, projectIcon: input.icon } },
       "Add bot: set icon",
     );
+    if (updated._tag === "Failure")
+      reportStepFailure(m(msg("Couldn't set the bot's icon")), updated);
   }
-
-  let filesWritten = readEnvironmentScope(environmentId, AuthFilesystemWriteScope);
-  for (const [relativePath, contents] of [
-    ["AGENTS.md", botAgentsFile(name)],
-    [BOT_MEMORY_KEEP_FILE, ""],
-  ] as const) {
-    if (!filesWritten) break;
-    const written = await run(
-      projectEnvironment.writeFile,
-      { environmentId, input: { cwd: check.workspaceRoot, relativePath, contents } },
-      "Add bot: write file",
-    );
-    filesWritten = written._tag === "Success";
-  }
+  if (readThreadShell(threadRef) !== null) return threadRef;
 
   const defaults = botModelSelection(environmentId, projectId);
-  if (defaults === null || defaults.modelSelection === null) {
-    throw new AddBotError({
-      message: m(msg("No model is available on that environment to start the bot.")),
-    });
+  if (defaults === null || defaults.modelSelection === null) throw noModelError();
+  const files = botFiles(name);
+  const onDisk = readEnvironmentScope(environmentId, AuthFilesystemWriteScope)
+    ? await readOnDisk(
+        environmentId,
+        files.map((file) => `${workspaceRoot}/${file.relativePath}`),
+      )
+    : null;
+  const unwritten: string[] = [];
+  for (const [index, file] of files.entries()) {
+    // Never over a file that is there: a retry keeps what the first attempt or the user wrote.
+    if (onDisk !== null && onDisk[index] !== null) continue;
+    const written =
+      onDisk === null
+        ? null
+        : await run(
+            projectEnvironment.writeFile,
+            { environmentId, input: { cwd: workspaceRoot, ...file } },
+            "Add bot: write file",
+          );
+    if (written?._tag !== "Success") unwritten.push(file.relativePath);
   }
-  const threadId = newThreadId();
+
   const createdAt = new Date().toISOString();
-  const text = botFirstMessage(name) + (filesWritten ? "" : fileFallbackInstruction(name));
+  const text =
+    botFirstMessage(name) +
+    (unwritten.length === 0 ? "" : fileFallbackInstruction(name, unwritten));
   const started = await run(
     threadEnvironment.startTurn,
     {
       environmentId,
       input: {
-        threadId,
+        threadId: threadRef.threadId,
         message: { messageId: newMessageId(), role: "user", text, attachments: [] },
         modelSelection: defaults.modelSelection,
         runtimeMode: defaults.runtimeMode,
@@ -232,7 +321,12 @@ export async function createBot(input: {
     "Add bot: start thread",
   );
   if (started._tag === "Failure") throw new AddBotError({ message: failureText(started) });
-  // Pinned threads stay in every shell snapshot, so a long-settled bot never drops out of it.
-  await run(threadEnvironment.pin, { environmentId, input: { threadId } }, "Add bot: pin thread");
-  return scopeThreadRef(environmentId, threadId);
+  // Pinned threads stay in every shell snapshot, so the strip keeps the bot's status dot.
+  const pinned = await run(
+    threadEnvironment.pin,
+    { environmentId, input: { threadId: threadRef.threadId } },
+    "Add bot: pin thread",
+  );
+  if (pinned._tag === "Failure") reportStepFailure(m(msg("Couldn't pin the bot's thread")), pinned);
+  return threadRef;
 }
