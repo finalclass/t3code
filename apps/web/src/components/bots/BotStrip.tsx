@@ -1,6 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { Bot } from "@t3tools/client-runtime/state/bots";
+import { botThreadLookupAction, type Bot } from "@t3tools/client-runtime/state/bots";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -15,10 +15,12 @@ import { cn } from "~/lib/utils";
 import { m } from "../../i18n/messages";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { refreshArchivedThreadsForEnvironment } from "../../lib/archivedThreadsState";
 import { useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { olderSettledThreads } from "../../state/threads";
+import { threadTitlesRead } from "../../state/orchestration";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useUiStateStore } from "../../uiStateStore";
@@ -150,6 +152,8 @@ function BotButton({
   // Only this bot's shell, so other threads' updates do not repaint its status.
   const thread = useQuietThreadShell(threadRef);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const readThreadTitles = useAtomCommand(threadTitlesRead);
+  const unarchiveThread = useAtomCommand(threadEnvironment.unarchive, { reportFailure: false });
   const [starting, setStarting] = useState(false);
   const isOpen = threadKey === openThreadKey;
   const dot =
@@ -170,19 +174,39 @@ function BotButton({
   const openBot = async () => {
     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) clearSelection();
     if (isMobile) setOpenMobile(false);
-    // A settled thread below the snapshot's cut has no shell here; it may be this bot's.
-    const unloaded = appAtomRegistry
-      .get(olderSettledThreads.olderSettledAtom(bot.project.environmentId))
-      ?.counts.get(bot.project.id);
-    if (thread !== null || (unloaded ?? 0) > 0) {
+    if (thread !== null && thread.archivedAt === null) {
       await openThread();
       return;
     }
-    // A bot whose setup stopped before its thread started: finish it rather than open a draft.
+    // No live shell: settled below the snapshot's cut, archived, or setup stopped before the thread.
     setStarting(true);
-    const started = await startBot(bot);
+    const titles = await readThreadTitles({
+      environmentId: bot.project.environmentId,
+      input: { threadIds: [bot.threadId] },
+    });
+    const action = botThreadLookupAction(
+      bot.threadId,
+      titles._tag === "Success" ? titles.value : null,
+    );
+    if (action === "error") {
+      setStarting(false);
+      toastManager.add({ type: "error", title: m(msg("Couldn't open the bot")) });
+      return;
+    }
+    if (action === "open") {
+      // The thread route shows no archived thread. One settled below the cut is refused as not
+      // archived, and opens as it is.
+      const unarchived = await unarchiveThread({
+        environmentId: bot.project.environmentId,
+        input: { threadId: bot.threadId },
+      });
+      if (unarchived._tag === "Success") {
+        refreshArchivedThreadsForEnvironment(bot.project.environmentId);
+      }
+    }
+    const ready = action === "open" || (await startBot(bot));
     setStarting(false);
-    if (started) await openThread();
+    if (ready) await openThread();
   };
   const openBotSettings = () => {
     if (isMobile) setOpenMobile(false);

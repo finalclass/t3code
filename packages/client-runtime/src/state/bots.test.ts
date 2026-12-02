@@ -2,12 +2,14 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botFilePlan,
   botFolderInUse,
   botFolderName,
   botFolderTaken,
   botsRootFor,
   botThreadIdFor,
   botThreadKeys,
+  botThreadLookupAction,
   botWorkspaceRoot,
   isBotProject,
   resolveBots,
@@ -191,5 +193,56 @@ describe("bot folders", () => {
     expect(
       botFolderInUse({ ...free, projects: [project("mail", `${BOTS_ROOT}/mail`)], onDisk: null }),
     ).toBe(true);
+  });
+});
+
+describe("bot thread lookup", () => {
+  const threadId = ThreadId.make("bot-mail");
+
+  it("opens a thread the server lists, archived ones included", () => {
+    expect(botThreadLookupAction(threadId, { [threadId]: "Mail" })).toBe("open");
+  });
+
+  it("finishes setup when the server does not list the thread", () => {
+    expect(botThreadLookupAction(threadId, {})).toBe("finish");
+    expect(botThreadLookupAction(threadId, { [ThreadId.make("other")]: "Other" })).toBe("finish");
+  });
+
+  it("does nothing on a failed read", () => {
+    expect(botThreadLookupAction(threadId, null)).toBe("error");
+  });
+});
+
+describe("bot file plan", () => {
+  const files = ["AGENTS.md", "pamiec/.gitkeep"];
+  const file = { kind: "file" } as const;
+
+  it("writes only files known to be missing", () => {
+    expect(botFilePlan({ files, onDisk: [null, null], canWrite: true })).toEqual({
+      write: files,
+      fallback: [],
+    });
+    expect(botFilePlan({ files, onDisk: [file, null], canWrite: true })).toEqual({
+      write: ["pamiec/.gitkeep"],
+      fallback: [],
+    });
+  });
+
+  it("leaves files known to exist out of the fallback when the client cannot write", () => {
+    expect(botFilePlan({ files, onDisk: [file, null], canWrite: false })).toEqual({
+      write: [],
+      fallback: ["pamiec/.gitkeep"],
+    });
+    expect(botFilePlan({ files, onDisk: [file, file], canWrite: false })).toEqual({
+      write: [],
+      fallback: [],
+    });
+  });
+
+  it("hands every file to the agent when the metadata could not be read", () => {
+    expect(botFilePlan({ files, onDisk: null, canWrite: true })).toEqual({
+      write: [],
+      fallback: files,
+    });
   });
 });

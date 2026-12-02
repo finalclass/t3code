@@ -1,4 +1,5 @@
 import {
+  botFilePlan,
   botFiles,
   botFirstMessage,
   botFolderInUse,
@@ -144,35 +145,43 @@ function noModelError() {
   });
 }
 
-/** The files the bot's first message asks the agent to write because the client could not. */
+/**
+ * The files the bot's first message asks the agent to create because the client could not. The
+ * client may not know whether they exist, so the agent creates each only if it is missing.
+ */
 function fileFallbackInstruction(name: string, files: ReadonlyArray<string>): string {
-  const lines = ["", "", "Najpierw utwórz w katalogu roboczym dokładnie te pliki:"];
+  const lines = [
+    "",
+    "",
+    "Najpierw utwórz w katalogu roboczym te z poniższych plików, których jeszcze nie ma. Pliku, który już istnieje, nie zmieniaj ani nie nadpisuj.",
+  ];
   files.forEach((relativePath, index) => {
     const contents = botFiles(name).find((file) => file.relativePath === relativePath)?.contents;
     lines.push(
       ...(contents
         ? [
-            `${index + 1}. \`${relativePath}\` z poniższą treścią (bez zmian):`,
+            `${index + 1}. \`${relativePath}\`, jeśli nie istnieje, z poniższą treścią (bez zmian):`,
             "",
             "````markdown",
             contents.trimEnd(),
             "````",
             "",
           ]
-        : [`${index + 1}. Pusty plik \`${relativePath}\`.`]),
+        : [`${index + 1}. Pusty plik \`${relativePath}\`, jeśli nie istnieje.`]),
     );
   });
   return lines.join("\n").trimEnd();
 }
 
 /**
- * Creates the bot's project in an empty folder. Everything after it is `finishBot`, which a retry
- * runs again on the same project.
+ * Creates the bot's project in an empty folder and returns once the server accepts it. Everything
+ * after it, waiting for the project to load included, is `finishBot`, which a retry runs again on
+ * the same project.
  */
 export async function createBotProject(input: {
   readonly name: string;
   readonly environmentId: EnvironmentId;
-}): Promise<ProjectId> {
+}): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
   const { environmentId } = input;
   const name = input.name.trim();
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
@@ -231,8 +240,7 @@ export async function createBotProject(input: {
     "Add bot: create project",
   );
   if (created._tag === "Failure") throw new AddBotError({ message: failureText(created) });
-  await waitForProject(scopeProjectRef(environmentId, projectId));
-  return projectId;
+  return { environmentId, projectId };
 }
 
 /**
@@ -248,12 +256,12 @@ export async function finishBot(input: {
   const { environmentId, projectId } = input;
   const name = input.name.trim();
   const threadRef = scopeThreadRef(environmentId, botThreadIdFor(projectId));
-  const workspaceRoot = readProjects().find(
-    (project) => project.environmentId === environmentId && project.id === projectId,
-  )?.workspaceRoot;
-  if (workspaceRoot === undefined) {
-    throw new AddBotError({ message: m(msg("The bot's project is gone.")) });
-  }
+  const project = await waitForProject(scopeProjectRef(environmentId, projectId)).catch(() => {
+    throw new AddBotError({
+      message: m(msg("The bot's project hasn't loaded on that environment. Retry in a moment.")),
+    });
+  });
+  const { workspaceRoot } = project;
   if (input.icon !== null) {
     const updated = await run(
       projectEnvironment.update,
@@ -268,25 +276,23 @@ export async function finishBot(input: {
   const defaults = botModelSelection(environmentId, projectId);
   if (defaults === null || defaults.modelSelection === null) throw noModelError();
   const files = botFiles(name);
-  const onDisk = readEnvironmentScope(environmentId, AuthFilesystemWriteScope)
-    ? await readOnDisk(
-        environmentId,
-        files.map((file) => `${workspaceRoot}/${file.relativePath}`),
-      )
-    : null;
-  const unwritten: string[] = [];
-  for (const [index, file] of files.entries()) {
-    // Never over a file that is there: a retry keeps what the first attempt or the user wrote.
-    if (onDisk !== null && onDisk[index] !== null) continue;
-    const written =
-      onDisk === null
-        ? null
-        : await run(
-            projectEnvironment.writeFile,
-            { environmentId, input: { cwd: workspaceRoot, ...file } },
-            "Add bot: write file",
-          );
-    if (written?._tag !== "Success") unwritten.push(file.relativePath);
+  // Never over a file that is there: a retry keeps what the first attempt or the user wrote.
+  const plan = botFilePlan({
+    files,
+    onDisk: await readOnDisk(
+      environmentId,
+      files.map((file) => `${workspaceRoot}/${file.relativePath}`),
+    ),
+    canWrite: readEnvironmentScope(environmentId, AuthFilesystemWriteScope),
+  });
+  const unwritten = plan.fallback.map((file) => file.relativePath);
+  for (const file of plan.write) {
+    const written = await run(
+      projectEnvironment.writeFile,
+      { environmentId, input: { cwd: workspaceRoot, ...file } },
+      "Add bot: write file",
+    );
+    if (written._tag !== "Success") unwritten.push(file.relativePath);
   }
 
   const createdAt = new Date().toISOString();

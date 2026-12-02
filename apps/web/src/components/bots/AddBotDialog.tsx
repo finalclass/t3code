@@ -102,8 +102,11 @@ function AddBotDialog() {
   const [chosenEnvironmentId, setChosenEnvironmentId] = useState(firstAvailableId);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set once the project exists, so a retry finishes that project instead of making another.
-  const [createdProjectId, setCreatedProjectId] = useState<ProjectId | null>(null);
+  // Set once the server accepts the project, so a retry finishes it instead of making another.
+  const [created, setCreated] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  } | null>(null);
   const selectedEnvironmentId = chosenEnvironmentId ?? firstAvailableId;
   const environmentOptions = allEnvironmentOptions.filter(
     (option) => option.available || option.environmentId === selectedEnvironmentId,
@@ -122,8 +125,9 @@ function AddBotDialog() {
       ?.serverConfig?.newProjectsRoot,
     projects,
   });
+  // While submitting, the new project's own shell would read as a taken folder.
   const nameError =
-    createdProjectId !== null
+    submitting || created !== null
       ? null
       : check.problem === "taken"
         ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
@@ -134,7 +138,7 @@ function AddBotDialog() {
             : null;
 
   const canSubmit =
-    (createdProjectId !== null || check.problem === null) &&
+    (created !== null || check.problem === null) &&
     environmentId !== null &&
     !environmentUnavailable &&
     !submitting;
@@ -144,9 +148,9 @@ function AddBotDialog() {
     setSubmitting(true);
     setError(null);
     try {
-      const projectId = createdProjectId ?? (await createBotProject({ name, environmentId }));
-      setCreatedProjectId(projectId);
-      const threadRef = await finishBot({ environmentId, projectId, name, icon: shownIcon });
+      const project = created ?? (await createBotProject({ name, environmentId }));
+      setCreated(project);
+      const threadRef = await finishBot({ ...project, name, icon: shownIcon });
       closeAddBotDialog();
       await navigate({
         to: "/$environmentId/$threadId",
@@ -197,6 +201,7 @@ function AddBotDialog() {
                     variant="outline"
                     size="icon"
                     aria-label={gt("Choose bot icon")}
+                    disabled={submitting}
                     onClick={() => setPickerOpen(true)}
                   >
                     <ProjectFavicon
@@ -214,7 +219,7 @@ function AddBotDialog() {
                     id={`${id}-name`}
                     autoFocus
                     required
-                    disabled={createdProjectId !== null}
+                    disabled={submitting || created !== null}
                     value={name}
                     aria-invalid={nameError !== null}
                     onChange={(event) => {
@@ -235,7 +240,7 @@ function AddBotDialog() {
                 {environmentOptions.length > 1 ? (
                   <Select
                     value={environmentId}
-                    disabled={createdProjectId !== null}
+                    disabled={submitting || created !== null}
                     onValueChange={(value) => {
                       if (value) setChosenEnvironmentId(value);
                     }}
@@ -287,7 +292,7 @@ function AddBotDialog() {
                   </p>
                 ) : null}
               </div>
-              {createdProjectId !== null ? (
+              {created !== null ? (
                 <p className="text-muted-foreground text-sm">
                   <T>The bot's project exists. Retrying finishes its setup.</T>
                 </p>
@@ -305,13 +310,7 @@ function AddBotDialog() {
               <T>Cancel</T>
             </Button>
             <Button type="submit" disabled={!canSubmit}>
-              {submitting ? (
-                <T>Adding…</T>
-              ) : createdProjectId !== null ? (
-                <T>Retry</T>
-              ) : (
-                <T>Add bot</T>
-              )}
+              {submitting ? <T>Adding…</T> : created !== null ? <T>Retry</T> : <T>Add bot</T>}
             </Button>
           </DialogFooter>
         </form>

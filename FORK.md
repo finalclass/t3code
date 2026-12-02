@@ -8,8 +8,9 @@ client runs against an unmodified v0.1.13 server.
 ## What it does
 
 - **Bot strip.** A single, horizontally scrolling row of icons sits above Pinned in the sidebar.
-  - Click opens the bot's thread. If the bot's setup stopped before its thread started, click
-    finishes the setup (files, thread, pin) instead. Right-click opens the bot's project settings.
+  - Click opens the bot's thread, unarchiving it first if it was archived. If the bot's setup
+    stopped before its thread started, click finishes the setup (files, thread, pin) instead.
+    Right-click opens the bot's project settings.
   - The tooltip shows the bot name, plus the environment when more than one is connected.
   - The open bot is highlighted, including while one of its child threads is open.
   - A dot shows status, using the same logic as sidebar folders: blue = working, amber = needs you,
@@ -35,16 +36,18 @@ client runs against an unmodified v0.1.13 server.
   3. Creates the project there.
   4. Sets the icon.
   5. Writes `AGENTS.md` (Polish template) and `pamiec/.gitkeep` through `projects.writeFile`, each
-     only when `filesystem.getMetadata` shows it missing. Files it could not write (no scope, failed
-     write) are listed in the first message, with their contents, for the agent to create.
+     only when `filesystem.getMetadata` shows it missing. Files it could not write (no write scope,
+     unreadable metadata, failed write) are listed in the first message, with their contents, for
+     the agent to create only if missing; files the metadata shows to exist are never listed.
   6. Starts the bot's thread (id below) with the default model and the message
      `Jesteś botem „<nazwa>”. Przeczytaj AGENTS.md i potwierdź gotowość jednym zdaniem.`
   7. Pins that thread and opens it.
 
   A failed icon update or pin shows an error toast and the bot still opens. If a later step fails
-  after the project exists, the dialog keeps that project and offers Retry, which repeats steps
-  4–7 on it: files already there are left alone, and a thread that already exists is not started
-  again. Only existing client commands are used.
+  after the server accepts the project, including the project being slow to load, the dialog
+  keeps that project and offers Retry, which repeats steps 4–7 on it: files already there are left
+  alone, and a thread that already exists is not started again. Name, icon and environment are
+  locked while a submit or retry runs. Only existing client commands are used.
 
 ## How a bot is detected
 
@@ -64,12 +67,14 @@ A bot is a project whose workspace root is directly inside `<T3 home>/boty`. The
 
 The bot's thread is pinned when it is created, best effort. Shell snapshots drop older settled threads
 unless they are pinned; the pin keeps the thread's shell loaded, so the strip can show its status dot.
-Identity does not depend on it. Without a loaded shell the icon has no dot; if the project has
-settled threads below the snapshot's cut, a click opens the thread by id, otherwise it finishes the
-setup. The pin is invisible because bot threads are filtered out of Pinned.
+Identity does not depend on it. Without a loaded shell the icon has no dot, and a click asks the
+server for that thread id (`orchestration.getThreadTitles`, which lists archived threads but not
+deleted ones): a listed thread opens, after an unarchive because the stock thread route shows no
+archived thread (a thread that is not archived refuses the unarchive harmlessly); an unlisted one
+gets its setup finished, and a failed read shows an error toast. The pin is invisible because bot threads are filtered out of Pinned.
 
-A deleted bot thread cannot be recreated: the server keeps deleted ids reserved. Archive the bot's
-project and add a new bot instead.
+A deleted bot thread cannot be recreated: the server keeps deleted ids reserved, so a click shows
+the server's "already exists" error. Archive the bot's project and add a new bot instead.
 
 ## Files
 

@@ -52,6 +52,19 @@ export function botThreadIdFor(projectId: ProjectId): ThreadId {
   return ThreadId.make(`bot-${projectId}`);
 }
 
+/**
+ * What a click on a bot whose thread shell is not loaded does, from the server's titles for the
+ * bot's thread id (null when the read failed). Archived threads are listed; deleted ones and a
+ * thread setup never started are not.
+ */
+export function botThreadLookupAction(
+  threadId: ThreadId,
+  titles: Readonly<Record<string, string>> | null,
+): "open" | "finish" | "error" {
+  if (titles === null) return "error";
+  return Object.hasOwn(titles, threadId) ? "open" : "finish";
+}
+
 export interface Bot {
   readonly key: string;
   readonly project: EnvironmentProject;
@@ -139,6 +152,27 @@ export function botFolderInUse(input: {
   readonly onDisk: FilesystemEntryMetadata | null;
 }): boolean {
   return input.onDisk !== null || botFolderTaken(input);
+}
+
+/**
+ * Which bot files the client writes and which the first message leaves to the agent. `onDisk` is
+ * `filesystem.getMetadata`'s entries in `files` order, null when they could not be read. A file
+ * known to exist is left alone; one not known to be missing is never written by the client.
+ */
+export function botFilePlan<F>(input: {
+  readonly files: ReadonlyArray<F>;
+  readonly onDisk: ReadonlyArray<FilesystemEntryMetadata | null> | null;
+  readonly canWrite: boolean;
+}): { readonly write: F[]; readonly fallback: F[] } {
+  const write: F[] = [];
+  const fallback: F[] = [];
+  for (const [index, file] of input.files.entries()) {
+    const entry = input.onDisk?.[index];
+    if (entry) continue;
+    if (input.canWrite && entry === null) write.push(file);
+    else fallback.push(file);
+  }
+  return { write, fallback };
 }
 
 const BOT_MEMORY_KEEP_FILE = "pamiec/.gitkeep";
