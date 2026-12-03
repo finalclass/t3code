@@ -1,6 +1,5 @@
 import type { Bot } from "@t3tools/client-runtime/state/bots";
 import { lazy, Suspense } from "react";
-import { View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 
@@ -27,7 +26,7 @@ export function BotIcon({
   );
   if (projectIcon?.kind !== "lucide") return favicon;
   return (
-    <Suspense fallback={<View style={{ width: size, height: size }} />}>
+    <Suspense fallback={favicon}>
       <LucideBotIcon
         name={projectIcon.name}
         color={projectIcon.color}

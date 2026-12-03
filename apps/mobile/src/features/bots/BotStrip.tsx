@@ -173,7 +173,7 @@ function BotButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={dot ? `${label}, ${m(DOT_LABEL[dot])}` : label}
-      className="h-11 w-11 items-center justify-center rounded-xl active:bg-subtle"
+      className="h-[44px] w-[44px] items-center justify-center rounded-xl active:bg-subtle"
       onPress={() => void openBot()}
     >
       <View>
