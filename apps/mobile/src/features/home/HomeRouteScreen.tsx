@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
+import { botThreadKeys, withoutBotThreads } from "@t3tools/client-runtime/state/bots";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 
@@ -19,6 +20,8 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
+import { BotStrip } from "../bots/BotStrip";
+import { useBots } from "../bots/useBots";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { useHomeListOptions } from "./home-list-options";
@@ -52,9 +55,10 @@ export function HomeRouteScreen() {
   const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
-  const threads = useLaunchingThreads(
+  const allThreads = useLaunchingThreads(
     useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible),
   );
+  const threads = withoutBotThreads(allThreads, botThreadKeys(useBots()));
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
@@ -186,6 +190,14 @@ export function HomeRouteScreen() {
               m,
             ),
           }}
+        />
+        <BotStrip
+          onOpen={(bot) =>
+            selectThreadRoute({
+              environmentId: String(bot.project.environmentId),
+              threadId: String(bot.threadId),
+            })
+          }
         />
 
         <HomeScreen

@@ -113,6 +113,8 @@ Upstream files touched (keep these in mind when rebasing):
 | `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                           |
 | `packages/client-runtime/package.json`       | +4      | Export entry for `./state/bots`.                                                                                                                                                                                                                                                          |
 
+The Android app's files are listed in [its own section](#android-app).
+
 New UI strings are wrapped for gt-react, but the translation catalogs were not regenerated, to avoid
 touching ten upstream JSON files. They render in English in every locale. The first message and the
 `AGENTS.md` template are deliberately Polish.
@@ -146,3 +148,40 @@ An upstream update installs a fresh `versions/<new>/client`, which drops the pat
 branch onto the new tag, rebuild, and copy again.
 
 Checks for the touched packages: `vp run check:changed` from the repo root.
+
+## Android app
+
+The fork builds its own Android app, **Boty** (`com.finalclass.t3boty`), which installs beside the
+official one. It is upstream's React Native app (`apps/mobile`) with the fork's name and icon, plus
+the bot strip above the thread list. It holds no server address: pair it with a server in the app.
+
+- **Download:** <https://github.com/finalclass/t3code/releases/latest/download/boty.apk>. The fork is
+  public, so the APK is too.
+- **Build:** `gh workflow run fork-android-apk.yml -R finalclass/t3code`. Pushes do not build, because
+  most only change the web client. Each run publishes a release with a higher version code.
+- **Signing key:** `~/.config/t3-android/` on ROG (`release.p12`, `keystore-password`), copied to the
+  GitHub secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Android only installs
+  updates signed with the same key, so losing it means uninstalling the app first. Keep a backup.
+- **Not in this build:** T3 Connect and push notifications, which need upstream's accounts, and
+  over-the-air updates, which would replace the fork's code. Only arm64 phones are supported.
+- **Bots in the app:** tapping a bot opens its thread. Adding a bot, finishing an interrupted setup
+  and unarchiving a bot's thread need the web client. The wide (tablet) layout has no strip and
+  lists bots as ordinary threads.
+
+When moving to a new upstream tag:
+
+1. Carry over the new files: `.github/workflows/fork-android-apk.yml`, `apps/mobile/fork/` and
+   `apps/mobile/src/features/bots/`.
+2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
+   `src/features/home/HomeRouteScreen.tsx` (strip and thread filter), and the brand in
+   `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
+   `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
+   stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.
+3. Compare the toolchain and `gradlew` flags with upstream's `apps/mobile/eas.json`.
+4. Turn off any workflow upstream added. All of upstream's are disabled in the fork:
+
+   ```sh
+   gh workflow list -R finalclass/t3code --json id,name \
+     -q '.[] | select(.name != "Fork Android APK") | .id' |
+     xargs -rn1 gh workflow disable -R finalclass/t3code
+   ```
