@@ -168,10 +168,11 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
   setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
   Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
-- **Bot icons:** the strip draws the Lucide icon or emoji picked in the web client (`BotIcon.tsx`).
-  Without one it shows the project's favicon, or initials if there is no favicon. Upstream's app
-  shows initials for Lucide icons, and still does outside the strip. The icons come from
-  `lucide-react-native`.
+- **Bot icons:** the strip draws the Lucide icon, emoji or monogram picked in the web client
+  (`BotIcon.tsx`). Only a bot with no picked icon (no `projectIcon`) shows its project's favicon, or
+  initials if there is no favicon. Lucide icons come from `lucide-react-native`; while they load, and
+  for names it doesn't have, the strip shows initials. Outside the strip, upstream's app still shows
+  initials for nearly all Lucide icons.
 - **Known limitation:** if a bot's thread exists but its details can't be read, for example because
   the connection dropped, upstream's thread screen (`ThreadRouteScreen.tsx`) may open a new thread
   draft in the server's first project, as it does for any thread. The fork leaves that file alone.
