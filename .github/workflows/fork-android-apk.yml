@@ -1,0 +1,105 @@
+name: Fork Android APK
+
+# Builds the fork's own Android app and publishes it as the latest GitHub release. See FORK.md.
+# Started by hand or with `gh workflow run`: most pushes to main only change the web client.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-android-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version-code: ${{ steps.version.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Minutes since 1970 keep growing even if this workflow or the fork is recreated.
+      - name: Choose version code
+        id: version
+        run: |
+          code="$(( $(date +%s) / 60 ))"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "T3CODE_FORK_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
+
+      - name: Generate the Android project
+        working-directory: apps/mobile
+        run: vp exec expo prebuild --clean --platform android --no-install
+
+      # Signed with the template's debug key here; the next job signs it with the real one.
+      - name: Build the APK
+        working-directory: apps/mobile/android
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: >-
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+          -x lintVitalAnalyzeRelease -x lintVitalRelease
+
+      - name: Upload the unsigned APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  # A job of its own, so dependency and build scripts never run beside the key or a write token.
+  publish:
+    name: Sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION_CODE: ${{ needs.build.outputs.version-code }}
+    steps:
+      - name: Download the APK
+        run: gh run download "$GITHUB_RUN_ID" --name apk --dir unsigned
+
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          trap 'rm -f "$RUNNER_TEMP/release.p12"' EXIT
+          base64 -d <<< "$ANDROID_KEYSTORE_BASE64" > "$RUNNER_TEMP/release.p12"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out boty.apk unsigned/app-release.apk
+          "$tools/apksigner" verify --print-certs boty.apk
+          "$tools/zipalign" -c -P 16 4 boty.apk
+          "$tools/aapt2" dump badging boty.apk | grep -E '^(package|application-label:|sdkVersion|targetSdkVersion|native-code)'
+
+      - name: Publish
+        run: |
+          gh release create "android-$VERSION_CODE" boty.apk \
+            --target "$GITHUB_SHA" --latest --title "Boty for Android $VERSION_CODE" \
+            --notes "Unofficial build of a personal fork, based on the T3 Code source code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc."
