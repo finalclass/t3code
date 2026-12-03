@@ -9,7 +9,6 @@ import { useLayoutEffect, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useQuietThreadShell } from "../../state/entities";
@@ -76,7 +75,7 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
         horizontal
         showsHorizontalScrollIndicator={false}
         accessibilityLabel={gt("Bots")}
-        contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 8 }}
+        contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 4 }}
       >
         {bots.map((bot) => (
           <BotButton
@@ -174,7 +173,7 @@ function BotButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={dot ? `${label}, ${m(DOT_LABEL[dot])}` : label}
-      className="w-[72px] items-center gap-1 rounded-xl px-1 py-2 active:bg-subtle"
+      className="h-11 w-11 items-center justify-center rounded-xl active:bg-subtle"
       onPress={() => void openBot()}
     >
       <View>
@@ -192,14 +191,6 @@ function BotButton({
           />
         ) : null}
       </View>
-      <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-        {project.title}
-      </Text>
-      {environmentLabel === null ? null : (
-        <Text className="text-3xs text-foreground-tertiary" numberOfLines={1}>
-          {environmentLabel}
-        </Text>
-      )}
     </Pressable>
   );
 }
