@@ -168,6 +168,9 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
   setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
   Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
+- **Bot icons:** the strip draws the Lucide icon or emoji picked in the web client
+  (`BotIcon.tsx`), and initials when there is none. Upstream's app shows initials for Lucide icons,
+  and still does outside the strip. The icons come from `lucide-react-native`.
 - **Known limitation:** if a bot's thread exists but its details can't be read, for example because
   the connection dropped, upstream's thread screen (`ThreadRouteScreen.tsx`) may open a new thread
   draft in the server's first project, as it does for any thread. The fork leaves that file alone.
@@ -181,8 +184,10 @@ When moving to a new upstream tag:
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
    stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.
-3. Compare the toolchain and `gradlew` flags with upstream's `apps/mobile/eas.json`.
-4. Turn off any workflow upstream added. All of upstream's are disabled in the fork:
+3. Keep `lucide-react-native` in `apps/mobile/package.json` at the same version as `lucide-react` in
+   `apps/web/package.json`, so the app has every icon the web client offers. Then run `pnpm install`.
+4. Compare the toolchain and `gradlew` flags with upstream's `apps/mobile/eas.json`.
+5. Turn off any workflow upstream added. All of upstream's are disabled in the fork:
 
    ```sh
    gh workflow list -R finalclass/t3code --json id,name \

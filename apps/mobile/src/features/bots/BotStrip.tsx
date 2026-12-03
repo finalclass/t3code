@@ -8,13 +8,13 @@ import { msg, useGT, useMessages } from "gt-react-native";
 import { useLayoutEffect, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
-import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
+import { BotIcon } from "./BotIcon";
 import { useBots } from "./useBots";
 
 const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -177,14 +177,7 @@ function BotButton({
       onPress={() => void openBot()}
     >
       <View>
-        <ProjectFavicon
-          environmentId={project.environmentId}
-          faviconPath={project.faviconPath}
-          projectIcon={project.projectIcon}
-          projectTitle={project.title}
-          size={28}
-          workspaceRoot={project.workspaceRoot}
-        />
+        <BotIcon project={project} size={28} />
         {dot ? (
           <View
             className={`absolute -top-0.5 -right-1 h-2.5 w-2.5 rounded-full ${DOT_CLASS_NAME[dot]}`}
