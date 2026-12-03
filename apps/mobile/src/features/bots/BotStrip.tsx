@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
@@ -122,6 +122,15 @@ function BotButton({
       ? project.title
       : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
 
+  const hides = useRef(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending server read when the button unmounts or another tab hides it, which does not blur Home
+  useLayoutEffect(
+    () => () => {
+      hides.current += 1;
+    },
+    [],
+  );
+
   const openBot = async () => {
     const isLatestTap = startTap();
     if (thread !== null) {
@@ -130,11 +139,19 @@ function BotButton({
     }
     // No live shell: settled below the snapshot's cut, archived, deleted, or setup stopped before
     // the thread. The thread route turns a thread that can't load into a draft in another project.
+    const hidesAtTap = hides.current;
+    let leftHome = false;
+    const stopListening = navigation.addListener("blur", () => {
+      leftHome = true;
+    });
     const titles = await readThreadTitles({
       environmentId: project.environmentId,
       input: { threadIds: [bot.threadId] },
     });
-    if (!isLatestTap() || !navigation.isFocused()) return;
+    stopListening();
+    if (!isLatestTap() || hides.current !== hidesAtTap || leftHome || !navigation.isFocused()) {
+      return;
+    }
     switch (botThreadLookupAction(bot.threadId, titles._tag === "Success" ? titles.value : null)) {
       case "open":
         onOpen();
