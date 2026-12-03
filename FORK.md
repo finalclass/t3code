@@ -168,6 +168,9 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
   setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
   Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
+- **Known limitation:** if a bot's thread exists but its details can't be read, for example because
+  the connection dropped, upstream's thread screen (`ThreadRouteScreen.tsx`) may open a new thread
+  draft in the server's first project, as it does for any thread. The fork leaves that file alone.
 
 When moving to a new upstream tag:
 

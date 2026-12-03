@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
@@ -60,6 +60,12 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
   const gt = useGT();
   const bots = useBots();
   const { environments } = useEnvironments();
+  const lastTap = useRef(0);
+  // A bot can open only after a read, so the answer to an earlier tap must not win over a later one.
+  const startTap = () => {
+    const tap = ++lastTap.current;
+    return () => tap === lastTap.current;
+  };
   if (bots.length === 0) return null;
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
@@ -81,6 +87,7 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
                 ? (environmentLabelById.get(bot.project.environmentId) ?? null)
                 : null
             }
+            startTap={startTap}
             onOpen={() => props.onOpen(bot)}
           />
         ))}
@@ -92,18 +99,20 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
 function BotButton({
   bot,
   environmentLabel,
+  startTap,
   onOpen,
 }: {
   readonly bot: Bot;
   /** Set when several servers are paired, where bots can share a name. */
   readonly environmentLabel: string | null;
+  /** Returns whether this tap is still the strip's latest. */
+  readonly startTap: () => () => boolean;
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
   const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
-  const [checking, setChecking] = useState(false);
   const { project } = bot;
   // Only this bot's shell, so other threads' updates do not repaint its status.
   const thread = useQuietThreadShell(scopeThreadRef(project.environmentId, bot.threadId));
@@ -114,19 +123,18 @@ function BotButton({
       : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
 
   const openBot = async () => {
+    const isLatestTap = startTap();
     if (thread !== null) {
       onOpen();
       return;
     }
     // No live shell: settled below the snapshot's cut, archived, deleted, or setup stopped before
     // the thread. The thread route turns a thread that can't load into a draft in another project.
-    setChecking(true);
     const titles = await readThreadTitles({
       environmentId: project.environmentId,
       input: { threadIds: [bot.threadId] },
     });
-    setChecking(false);
-    if (!navigation.isFocused()) return;
+    if (!isLatestTap() || !navigation.isFocused()) return;
     switch (botThreadLookupAction(bot.threadId, titles._tag === "Success" ? titles.value : null)) {
       case "open":
         onOpen();
@@ -149,7 +157,6 @@ function BotButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={dot ? `${label}, ${m(DOT_LABEL[dot])}` : label}
-      disabled={checking}
       className="w-[72px] items-center gap-1 rounded-xl px-1 py-2 active:bg-subtle"
       onPress={() => void openBot()}
     >
