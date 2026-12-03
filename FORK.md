@@ -162,11 +162,12 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Signing key:** `~/.config/t3-android/` on ROG (`release.p12`, `keystore-password`), copied to the
   GitHub secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Android only installs
   updates signed with the same key, so losing it means uninstalling the app first. Keep a backup.
+  The workflow publishes only APKs signed with the certificate in its `SIGNING_CERT_SHA256`.
 - **Not in this build:** T3 Connect and push notifications, which need upstream's accounts, and
   over-the-air updates, which would replace the fork's code. Only arm64 phones are supported.
-- **Bots in the app:** tapping a bot opens its thread. Adding a bot, finishing an interrupted setup
-  and unarchiving a bot's thread need the web client. The wide (tablet) layout has no strip and
-  lists bots as ordinary threads.
+- **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
+  setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
+  Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
 
 When moving to a new upstream tag:
 

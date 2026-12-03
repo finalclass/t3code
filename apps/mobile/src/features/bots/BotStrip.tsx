@@ -1,14 +1,27 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { Bot } from "@t3tools/client-runtime/state/bots";
+import { botThreadLookupAction, type Bot } from "@t3tools/client-runtime/state/bots";
+import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
+import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { useQuietThreadShell } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
 import { useBots } from "./useBots";
+
+const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:orchestration:thread-titles-read",
+  tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+});
 
 const DOT_CLASS_NAME = {
   attention: "bg-warning-foreground",
@@ -46,7 +59,11 @@ function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_N
 export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
   const gt = useGT();
   const bots = useBots();
+  const { environments } = useEnvironments();
   if (bots.length === 0) return null;
+  const environmentLabelById = new Map(
+    environments.map((environment) => [environment.environmentId, environment.label] as const),
+  );
   return (
     <View className="bg-header">
       <ScrollView
@@ -56,25 +73,85 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
         contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 8 }}
       >
         {bots.map((bot) => (
-          <BotButton key={bot.key} bot={bot} onPress={() => props.onOpen(bot)} />
+          <BotButton
+            key={bot.key}
+            bot={bot}
+            environmentLabel={
+              environments.length > 1
+                ? (environmentLabelById.get(bot.project.environmentId) ?? null)
+                : null
+            }
+            onOpen={() => props.onOpen(bot)}
+          />
         ))}
       </ScrollView>
     </View>
   );
 }
 
-function BotButton({ bot, onPress }: { readonly bot: Bot; readonly onPress: () => void }) {
+function BotButton({
+  bot,
+  environmentLabel,
+  onOpen,
+}: {
+  readonly bot: Bot;
+  /** Set when several servers are paired, where bots can share a name. */
+  readonly environmentLabel: string | null;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation();
+  const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
+  const [checking, setChecking] = useState(false);
   const { project } = bot;
   // Only this bot's shell, so other threads' updates do not repaint its status.
   const thread = useQuietThreadShell(scopeThreadRef(project.environmentId, bot.threadId));
   const dot = thread === null ? null : resolveBotDot(thread);
+  const label =
+    environmentLabel === null
+      ? project.title
+      : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
+
+  const openBot = async () => {
+    if (thread !== null) {
+      onOpen();
+      return;
+    }
+    // No live shell: settled below the snapshot's cut, archived, deleted, or setup stopped before
+    // the thread. The thread route turns a thread that can't load into a draft in another project.
+    setChecking(true);
+    const titles = await readThreadTitles({
+      environmentId: project.environmentId,
+      input: { threadIds: [bot.threadId] },
+    });
+    setChecking(false);
+    if (!navigation.isFocused()) return;
+    switch (botThreadLookupAction(bot.threadId, titles._tag === "Success" ? titles.value : null)) {
+      case "open":
+        onOpen();
+        return;
+      case "finish":
+        Dialog.alert(
+          gt("This bot isn't ready"),
+          gt("It has no thread. Open the bot in the web client to finish its setup."),
+        );
+        return;
+      case "error":
+        Dialog.alert(
+          gt("Couldn't open the bot"),
+          gt("Check the connection to its server and try again."),
+        );
+    }
+  };
+
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={dot ? `${project.title}, ${m(DOT_LABEL[dot])}` : project.title}
+      accessibilityLabel={dot ? `${label}, ${m(DOT_LABEL[dot])}` : label}
+      disabled={checking}
       className="w-[72px] items-center gap-1 rounded-xl px-1 py-2 active:bg-subtle"
-      onPress={onPress}
+      onPress={() => void openBot()}
     >
       <View>
         <ProjectFavicon
@@ -94,6 +171,11 @@ function BotButton({ bot, onPress }: { readonly bot: Bot; readonly onPress: () =
       <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
         {project.title}
       </Text>
+      {environmentLabel === null ? null : (
+        <Text className="text-3xs text-foreground-tertiary" numberOfLines={1}>
+          {environmentLabel}
+        </Text>
+      )}
     </Pressable>
   );
 }

@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       version-code: ${{ steps.version.outputs.code }}
+      artifact: ${{ steps.version.outputs.artifact }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -43,6 +44,8 @@ jobs:
         run: |
           code="$(( $(date +%s) / 60 ))"
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # Re-running every job keeps the run id, and an artifact name is taken once per run.
+          echo "artifact=apk-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "T3CODE_FORK_ANDROID_VERSION_CODE=$code" >> "$GITHUB_ENV"
 
       - name: Generate the Android project
@@ -61,7 +64,7 @@ jobs:
       - name: Upload the unsigned APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: apk
+          name: ${{ steps.version.outputs.artifact }}
           path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 3
@@ -79,9 +82,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION_CODE: ${{ needs.build.outputs.version-code }}
+      ARTIFACT: ${{ needs.build.outputs.artifact }}
+      # Certificate of the key in the secrets (public: every APK carries it). Phones refuse an update
+      # signed with another one.
+      SIGNING_CERT_SHA256: 4bcb928067213af16999cfda7f844b871a9cc633e95939bd96c822dd98824f01
     steps:
       - name: Download the APK
-        run: gh run download "$GITHUB_RUN_ID" --name apk --dir unsigned
+        run: gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir unsigned
 
       - name: Sign
         env:
@@ -94,12 +101,26 @@ jobs:
           base64 -d <<< "$ANDROID_KEYSTORE_BASE64" > "$RUNNER_TEMP/release.p12"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out boty.apk unsigned/app-release.apk
-          "$tools/apksigner" verify --print-certs boty.apk
+          certs="$("$tools/apksigner" verify --print-certs boty.apk)"
+          echo "$certs"
+          signer="$(sed -n 's/.*certificate SHA-256 digest: //p' <<< "$certs" | sort -u)"
+          if [ "$signer" != "$SIGNING_CERT_SHA256" ]; then
+            echo "::error::Signed with certificate $signer, expected $SIGNING_CERT_SHA256. Phones could not update, so nothing was published."
+            exit 1
+          fi
           "$tools/zipalign" -c -P 16 4 boty.apk
           "$tools/aapt2" dump badging boty.apk | grep -E '^(package|application-label:|sdkVersion|targetSdkVersion|native-code)'
 
+      # Re-running only this job can bring back an APK older than the latest release. It fails rather
+      # than warns, because a green run means its APK was published.
       - name: Publish
         run: |
+          published="$(gh release list --limit 1000 --exclude-drafts --json tagName --jq \
+            '[.[].tagName | select(test("^android-[0-9]+$")) | ltrimstr("android-") | tonumber] | max // 0')"
+          if [ "$VERSION_CODE" -le "$published" ]; then
+            echo "::error::Version $VERSION_CODE is not newer than the published $published, so nothing was published. Start a new run instead."
+            exit 1
+          fi
           gh release create "android-$VERSION_CODE" boty.apk \
             --target "$GITHUB_SHA" --latest --title "Boty for Android $VERSION_CODE" \
             --notes "Unofficial build of a personal fork, based on the T3 Code source code. Not affiliated with, endorsed by, or maintained by T3 Tools, Inc."
