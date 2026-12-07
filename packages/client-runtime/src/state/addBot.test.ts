@@ -3,14 +3,17 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  OrchestrationV2ThreadLaunchError,
   ProjectId,
+  ProjectMutationError,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { type AddBotClient, createBotProject, finishBot } from "./addBot.ts";
+import { type AddBotClient, createBotProject, finishBot, isAddBotRefusal } from "./addBot.ts";
 import { botFiles, botFirstMessage, botThreadIdFor } from "./bots.ts";
 import type { EnvironmentProject } from "./models.ts";
 
@@ -20,6 +23,32 @@ const modelSelection = { provider: "codex", model: "gpt-test" } as unknown as Mo
 const ok = () => Promise.resolve(AsyncResult.success<unknown, unknown>(undefined));
 const failed = () =>
   Promise.resolve(AsyncResult.failure<unknown, unknown>(Cause.fail(new Error("refused"))));
+
+// The errors as the client decodes them off the wire; the server test encodes the real classes.
+const launchTaken = Schema.decodeSync(Schema.toCodecJson(OrchestrationV2ThreadLaunchError))({
+  _tag: "OrchestrationV2ThreadLaunchError",
+  commandId: "command-1",
+  projectId: "project-1",
+  message: "Failed to launch thread",
+  cause: {
+    name: "ThreadLaunchError",
+    message: "Thread launch command-1 failed during create-thread.",
+    cause: {
+      name: "OrchestratorThreadAlreadyExistsError",
+      message: "Thread x already exists. Use a new thread id.",
+    },
+  },
+});
+const folderConflict = Schema.decodeSync(Schema.toCodecJson(ProjectMutationError))({
+  _tag: "ProjectMutationError",
+  commandId: "command-1",
+  message: "Failed to mutate project.",
+  cause: { name: "ProjectConflictError", message: "Workspace /w already belongs to project p." },
+});
+const failWith =
+  (error: unknown) =>
+  <A>() =>
+    Promise.resolve(AsyncResult.failure<A, unknown>(Cause.fail(error)));
 
 function fakeClient(overrides: Partial<AddBotClient> = {}) {
   const calls: Array<{ readonly step: string; readonly input: unknown }> = [];
@@ -41,6 +70,7 @@ function fakeClient(overrides: Partial<AddBotClient> = {}) {
         workspaceRoot: "/home/u/.t3/boty/pomocnik",
       } as unknown as EnvironmentProject),
     readThread: () => null,
+    readThreadTitles: () => Promise.resolve(AsyncResult.success({})),
     threadDefaults: () => ({ modelSelection, runtimeMode: "full-access" }),
     newProjectId: () => projectId,
     newMessageId: () => MessageId.make("message-1"),
@@ -118,6 +148,34 @@ describe("createBotProject", () => {
     ).toEqual([["createProject", kept]]);
   });
 
+  it("marks a create the server refused, so the form can change", async () => {
+    const { client } = fakeClient({ createProject: failWith(folderConflict) });
+    const error = await createBotProject(client, { name: "Pomocnik", environmentId }).catch(
+      (cause: unknown) => cause,
+    );
+    expect(isAddBotRefusal(error)).toBe(true);
+  });
+
+  it.each([
+    { name: "a dropped connection", retry: false, error: new Error("socket closed") },
+    {
+      name: "a refused retry, which the earlier try may have made",
+      retry: true,
+      error: folderConflict,
+    },
+  ])("keeps the try's outcome unknown after $name", async ({ retry, error }) => {
+    const { client } = fakeClient({
+      waitForProject: () => Promise.resolve(null),
+      createProject: failWith(error),
+    });
+    const caught = await createBotProject(client, {
+      name: "Pomocnik",
+      environmentId,
+      ...(retry ? { projectId } : {}),
+    }).catch((cause: unknown) => cause);
+    expect(isAddBotRefusal(caught)).toBe(false);
+  });
+
   it("refuses when no model can start the bot", async () => {
     const { client } = fakeClient({ threadDefaults: () => null });
     await expect(createBotProject(client, { name: "Pomocnik", environmentId })).rejects.toThrow(
@@ -179,7 +237,7 @@ describe("finishBot", () => {
     expect(calls.map((call) => call.step)).toEqual(["updateProject", "pinThread"]);
   });
 
-  it("fails on a failed pin, and a retry pins the thread that started", async () => {
+  it("opens the bot despite a failed pin, and a retry pins it", async () => {
     let thread: { readonly pinned: boolean } | null = null;
     let pinFails = true;
     const { client, calls } = fakeClient({
@@ -194,7 +252,11 @@ describe("finishBot", () => {
         return pinFails ? failed() : ok();
       },
     });
-    await expect(finishBot(client, input)).rejects.toThrow("pinning it failed");
+    await expect(finishBot(client, input)).resolves.toEqual({
+      environmentId,
+      threadId: botThreadIdFor(projectId),
+    });
+    expect(calls.at(-1)).toEqual({ step: "report", input: "Couldn't pin the bot's thread" });
     pinFails = false;
     calls.length = 0;
     await finishBot(client, input);
@@ -254,33 +316,26 @@ describe("finishBot", () => {
   });
 
   it("explains a thread ID the server keeps for a deleted thread", async () => {
-    const taken = () =>
-      Promise.resolve(
-        AsyncResult.failure<unknown, unknown>(
-          Cause.fail(new Error("Thread x already exists. Use a new thread id.")),
-        ),
-      );
-    const { client } = fakeClient({ startTurn: taken });
+    const { client } = fakeClient({ startTurn: failWith(launchTaken) });
     await expect(finishBot(client, input)).rejects.toThrow("Archive this bot and add a new one");
   });
 
-  it("pins the thread another client started first", async () => {
-    let thread: { readonly pinned: boolean } | null = null;
+  it("opens and pins the thread another client started, which only the server lists yet", async () => {
+    const threadId = botThreadIdFor(projectId);
     const { client, calls } = fakeClient({
-      readThread: () => thread,
-      startTurn: () => {
-        thread = { pinned: false };
-        return Promise.resolve(
-          AsyncResult.failure<unknown, unknown>(
-            Cause.fail(new Error("Thread x already exists. Use a new thread id.")),
-          ),
-        );
-      },
+      startTurn: failWith(launchTaken),
+      readThreadTitles: () => Promise.resolve(AsyncResult.success({ [threadId]: "Pomocnik" })),
     });
-    await expect(finishBot(client, input)).resolves.toEqual({
-      environmentId,
-      threadId: botThreadIdFor(projectId),
-    });
+    await expect(finishBot(client, input)).resolves.toEqual({ environmentId, threadId });
     expect(calls.at(-1)?.step).toBe("pinThread");
+  });
+
+  it("doesn't call the thread deleted when the server can't say", async () => {
+    const { client } = fakeClient({
+      startTurn: failWith(launchTaken),
+      readThreadTitles: failWith(new Error("socket closed")),
+    });
+    const error = await finishBot(client, input).catch((cause: unknown) => cause);
+    expect(String(error)).not.toContain("Archive this bot");
   });
 });

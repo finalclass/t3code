@@ -82,6 +82,7 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
                 ? (environmentLabelById.get(bot.project.environmentId) ?? null)
                 : null
             }
+            environmentName={environmentLabelById.get(bot.project.environmentId) ?? null}
             startTap={startTap}
             onOpen={() => props.onOpen(bot)}
           />
@@ -95,12 +96,15 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
 function BotButton({
   bot,
   environmentLabel,
+  environmentName,
   startTap,
   onOpen,
 }: {
   readonly bot: Bot;
   /** Set when several servers are paired, where bots can share a name. */
   readonly environmentLabel: string | null;
+  /** The bot's environment, named in the confirm before finishing its setup. */
+  readonly environmentName: string | null;
   /** Returns whether this tap is still the strip's latest. */
   readonly startTap: () => () => boolean;
   readonly onOpen: () => void;
@@ -154,7 +158,7 @@ function BotButton({
         // Unlike the web client's strip, asks first: the thread may have been deleted on purpose.
         if (starting.current) return;
         starting.current = true;
-        if (!(await confirmFinishBot(bot))) {
+        if (!(await confirmFinishBot(bot, environmentName))) {
           starting.current = false;
           return;
         }

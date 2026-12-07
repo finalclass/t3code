@@ -42,12 +42,19 @@ import {
 } from "./bots.ts";
 import type { EnvironmentProject } from "./models.ts";
 import { type AtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
+import { isProjectCreateRefused, isThreadIdTaken } from "./addBotErrors.ts";
 
 class AddBotError extends Schema.TaggedError<AddBotError>()("AddBotError", {
   message: Schema.String,
+  /** The server refused the project's create, so it didn't make the project. */
+  refused: Schema.optional(Schema.Boolean),
 }) {}
 
 export const isAddBotError = Schema.is(AddBotError);
+
+/** Whether the server refused the project, so a retry may send another name or environment. */
+export const isAddBotRefusal = (error: unknown): boolean =>
+  isAddBotError(error) && error.refused === true;
 
 /** The model and runtime mode a new thread in the project starts with. */
 export interface BotThreadDefaults {
@@ -67,6 +74,11 @@ export interface AddBotClient {
   readonly waitForProject: (ref: ScopedProjectRef) => Promise<EnvironmentProject | null>;
   /** The thread as the client's state has it, or null when the client has no such thread. */
   readonly readThread: (ref: ScopedThreadRef) => { readonly pinned: boolean } | null;
+  /** `orchestration.getThreadTitles`: the listed threads' titles by ID; deleted ones are left out. */
+  readonly readThreadTitles: (
+    environmentId: EnvironmentId,
+    threadIds: ReadonlyArray<ScopedThreadRef["threadId"]>,
+  ) => Promise<AtomCommandResult<Readonly<Record<string, string>>, unknown>>;
   /** Null when the environment's settings aren't loaded. */
   readonly threadDefaults: (
     environmentId: EnvironmentId,
@@ -274,7 +286,12 @@ export async function createBotProject(
     defaultModelSelection: null,
   });
   if (created._tag === "Failure") {
-    throw new AddBotError({ message: failureText(client, created) });
+    throw new AddBotError({
+      message: failureText(client, created),
+      // A refusal of a retried ID may mean the earlier try made the project, so it stays unknown.
+      refused:
+        input.projectId === undefined && isProjectCreateRefused(squashAtomCommandFailure(created)),
+    });
   }
   return { environmentId, projectId };
 }
@@ -308,26 +325,14 @@ export function finishBot(client: AddBotClient, input: FinishBotInput): Promise<
   return started;
 }
 
-/** The server's refusal of a thread ID it has seen, a deleted thread's included. */
-function isThreadIdTaken(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const { _tag, message } = error as { readonly _tag?: unknown; readonly message?: unknown };
-  return (
-    _tag === "OrchestratorThreadAlreadyExistsError" ||
-    (typeof message === "string" && message.includes("already exists. Use a new thread id"))
-  );
-}
-
+/** Best effort: a failed pin is reported and the bot still opens; a later finish pins it. */
 async function pinBotThread(client: AddBotClient, threadRef: ScopedThreadRef): Promise<void> {
   const pinned = await client.pinThread(threadRef.environmentId, { threadId: threadRef.threadId });
   if (pinned._tag === "Failure") {
-    throw new AddBotError({
-      message: client.m(
-        msg("The bot's thread started, but pinning it failed: {error}", {
-          error: failureText(client, pinned),
-        }),
-      ),
-    });
+    client.reportStepFailure(
+      client.m(msg("Couldn't pin the bot's thread")),
+      failureText(client, pinned),
+    );
   }
 }
 
@@ -416,11 +421,14 @@ async function finishBotOnce(
   });
   if (started._tag === "Failure") {
     if (isThreadIdTaken(squashAtomCommandFailure(started))) {
-      // Another client may have just started it; otherwise the server keeps a deleted thread's ID,
-      // and the client can't tell a deleted thread from one never made (see FORK.md).
-      const raced = client.readThread(threadRef);
-      if (raced !== null) {
-        if (!raced.pinned) await pinBotThread(client, threadRef);
+      // Another client may have just started it, which this client's list may not show yet. A
+      // thread the server doesn't list is deleted: the server keeps deleted threads' IDs.
+      const titles = await client.readThreadTitles(environmentId, [threadRef.threadId]);
+      if (titles._tag === "Failure") {
+        throw new AddBotError({ message: failureText(client, titles) });
+      }
+      if (Object.hasOwn(titles.value, threadRef.threadId)) {
+        if (client.readThread(threadRef)?.pinned !== true) await pinBotThread(client, threadRef);
         return threadRef;
       }
       throw new AddBotError({

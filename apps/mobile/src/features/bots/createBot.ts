@@ -5,6 +5,7 @@ import {
   createBotProject as createSharedBotProject,
   finishBot as finishSharedBot,
   isAddBotError,
+  isAddBotRefusal,
 } from "@t3tools/client-runtime/state/add-bot";
 import { botThreadDefaultsFor } from "@t3tools/client-runtime/state/bot-model";
 import { botThreadLookupAction, type Bot } from "@t3tools/client-runtime/state/bots";
@@ -67,6 +68,11 @@ async function run<W, A, E>(
   return runAtomCommand(appAtomRegistry, command, value, { label, reportFailure: false });
 }
 
+const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:orchestration:thread-titles-read",
+  tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+});
+
 const client: AddBotClient = {
   m,
   readProjects: () => appAtomRegistry.get(environmentProjects.projectsAtom),
@@ -77,6 +83,8 @@ const client: AddBotClient = {
     const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
     return thread === null ? null : { pinned: thread.pinnedAt !== null };
   },
+  readThreadTitles: (environmentId, threadIds) =>
+    run(threadTitlesRead, { environmentId, input: { threadIds } }, "Add bot: look up thread"),
   threadDefaults: botThreadDefaults,
   newProjectId: () => ProjectId.make(uuidv4()),
   newMessageId: () => MessageId.make(uuidv4()),
@@ -142,7 +150,8 @@ export async function addBot(input: {
   readonly onCreated: () => void;
 }): Promise<
   | { readonly _tag: "Success"; readonly threadRef: ScopedThreadRef }
-  | { readonly _tag: "Failure"; readonly message: string }
+  /** `refused`: the server turned the project down, so nothing of this try is left to find. */
+  | { readonly _tag: "Failure"; readonly message: string; readonly refused: boolean }
 > {
   try {
     const environmentId = input.sent?.environmentId ?? input.environmentId;
@@ -159,14 +168,9 @@ export async function addBot(input: {
     const threadRef = await finishBot({ ...project, name: input.name, icon: input.icon });
     return { _tag: "Success", threadRef };
   } catch (cause) {
-    return { _tag: "Failure", message: errorText(cause) };
+    return { _tag: "Failure", message: errorText(cause), refused: isAddBotRefusal(cause) };
   }
 }
-
-const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:orchestration:thread-titles-read",
-  tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
-});
 
 /** Whether the server has the bot's thread ("open"), lacks it ("finish"), or can't say. */
 export async function lookUpBotThread(bot: Bot): Promise<"open" | "finish" | "error"> {
@@ -184,10 +188,18 @@ export async function lookUpBotThread(bot: Bot): Promise<"open" | "finish" | "er
  * part way, or a thread someone deleted: the server hides deleted threads from every read, so the
  * client can't tell the two apart (see FORK.md).
  */
-export function confirmFinishBot(bot: Bot): Promise<boolean> {
+export function confirmFinishBot(bot: Bot, environment: string | null): Promise<boolean> {
   return new Promise((resolve) => {
     Dialog.confirm({
-      title: m(msg("Finish setting up {bot}?", { bot: bot.project.title })),
+      title:
+        environment === null
+          ? m(msg("Finish setting up {bot}?", { bot: bot.project.title }))
+          : m(
+              msg("Finish setting up {bot} on {environment}?", {
+                bot: bot.project.title,
+                environment,
+              }),
+            ),
       message: m(
         msg(
           "The server has no thread for this bot. If its setup stopped part way, this writes its missing files and starts it. If its thread was deleted, it can't start again: archive the bot and add a new one instead.",
@@ -222,6 +234,7 @@ export async function startBot(project: {
 /** A tap on a bot without a live thread, outside the strip: what to show next. */
 export async function resumeBot(
   bot: Bot,
+  environment: string | null,
 ): Promise<
   | { readonly _tag: "Open" }
   | { readonly _tag: "Cancelled" }
@@ -236,7 +249,7 @@ export async function resumeBot(
       message: m(msg("Check the connection to its server and try again.")),
     };
   }
-  if (!(await confirmFinishBot(bot))) return { _tag: "Cancelled" };
+  if (!(await confirmFinishBot(bot, environment))) return { _tag: "Cancelled" };
   const failure = await startBot(bot.project);
   return failure === null
     ? { _tag: "Open" }

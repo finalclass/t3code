@@ -47,9 +47,10 @@ client runs against an unmodified v0.1.13 server.
      `Jesteś botem „<nazwa>”. Przeczytaj AGENTS.md i potwierdź gotowość jednym zdaniem.`
   7. Pins that thread and opens it.
 
-  A failed icon update shows an error toast and the bot still opens. A failed pin is an error like
-  a later step's (the dialog stays open with Retry; from the strip, an error toast and the bot does
-  not open). If a later step fails after the server accepts the project, including the project
+  A failed icon update or pin shows an error toast and the bot still opens. A later `finishBot` run
+  for the bot pins an existing unpinned thread, but the strip runs one only for a thread the server
+  doesn't list, so until then the thread stays unpinned and its status dot can drop out of
+  snapshots. If a later step fails after the server accepts the project, including the project
   being slow to load, the dialog keeps that project and offers Retry, which repeats steps 4–7 on
   it: files already there are left alone, a thread that already exists is not started again, and
   one that exists unpinned is pinned. Name, icon and environment are
@@ -77,7 +78,7 @@ A bot is a project whose workspace root is directly inside `<T3 home>/boty`. The
 - **Name and icon.** The bot's name is the project title, and its icon is the project icon. Both are
   edited in project settings.
 
-The bot's thread is pinned when it is created; a retry pins one that started without its pin. Shell snapshots drop older settled threads
+The bot's thread is pinned when it is created; a later finish pins one that started without its pin. Shell snapshots drop older settled threads
 unless they are pinned; the pin keeps the thread's shell loaded, so the strip can show its status dot.
 Identity does not depend on it. Without a loaded shell the icon has no dot, and a click asks the
 server for that thread id (`orchestration.getThreadTitles`, which lists archived threads but not
@@ -85,8 +86,11 @@ deleted ones): a listed thread opens, after an unarchive because the stock threa
 archived thread (a thread that is not archived refuses the unarchive harmlessly); an unlisted one
 gets its setup finished, and a failed read shows an error toast. The pin is invisible because bot threads are filtered out of Pinned.
 
-A deleted bot thread cannot be recreated: the server keeps deleted ids reserved, so a click shows
-the server's "already exists" error. Archive the bot's project and add a new bot instead.
+A deleted bot thread cannot be recreated: the server keeps deleted ids reserved. When the start
+is refused with "already exists" (found anywhere in the error's `cause` chain, which is how it
+arrives over RPC), the client asks the server for the thread: a listed one, started by another
+client first, opens and is pinned; an unlisted one is deleted, and the message says to archive the
+bot's project and add a new bot. If the server can't be asked, its error shows instead.
 
 ## Files
 
@@ -100,8 +104,13 @@ New files (all of the logic):
   Android app: name check, project creation and the resumable finish step (`createBotProject`,
   `finishBot`). Each client passes an `AddBotClient` with its own commands, default model and error
   display, so both create the same bot from the same template. `finishBot` pins a bot's thread that
-  started without its pin, and fails when the pin fails, so the dialog's Retry pins it; a second
-  call for the same bot in the same client joins the running one.
+  started without its pin; a failed pin is reported through the client's error display and does
+  not stop the bot from opening. A second call for the same bot in the same client joins the
+  running one.
+- `packages/client-runtime/src/state/addBotErrors.ts`: how Add bot reads a taken thread ID and a
+  refused project create in an error's `cause` chain; it has no imports, so the server test loads it.
+- `apps/server/src/orchestration-v2/BotAddErrors.test.ts`: encodes the server's own launch and
+  project errors with the RPC error schemas and checks how `addBot.ts` reads them on the client.
 - `packages/client-runtime/src/state/botModel.ts`: the model and runtime mode a new bot starts
   with, the same in both clients. It mirrors `apps/web/src/providerInstances.ts`;
   `apps/web/src/components/bots/botModel.test.ts` checks it picks what the web client's own rule
@@ -186,9 +195,14 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,
   emoji or initials, `BotIconPicker.tsx`; pasted emoji by `botEmoji.ts`), then opens the new bot's
   thread. The sheet keeps the new project's ID from just before it is sent, so a retry after a lost
-  answer finds that project instead of calling its folder taken. Its "Finish a bot's setup" list,
-  in both layouts, shows bots with no thread in the list; a tap opens one or finishes its setup. A
-  failed icon update shows an alert instead of a toast. The strip does not unarchive a bot's
+  answer finds that project instead of calling its folder taken; name and environment stay locked
+  while that try's outcome is unknown. A refusal from the server (a permission, an invalid project
+  or a folder another project has) on the first send unlocks them and drops the ID. The ID lives
+  only in the open sheet: after it is closed, a bot whose project was made without an answer is
+  finished from "Finish a bot's setup" once the client sees its project. That list, in both
+  layouts, shows bots with no thread in the list, with their environment; a tap opens one or
+  finishes its setup, and the confirm names the environment. A failed icon update or pin shows an
+  alert instead of a toast. The strip does not unarchive a bot's
   thread; do that in the app under Settings → Archive.
 - **Pasted emoji:** `botEmoji.ts` follows the web client's `firstEmoji` without `Intl.Segmenter`,
   which Hermes lacks: it joins modifiers, selectors, keycaps, ZWJ sequences and flags itself, then

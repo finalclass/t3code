@@ -19,6 +19,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProjects, readThreadShell, waitForProject } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { filesystemEnvironment } from "../../state/filesystem";
+import { threadTitlesRead } from "../../state/orchestration";
 import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
@@ -63,6 +64,8 @@ const client: AddBotClient = {
     const thread = readThreadShell(ref);
     return thread === null ? null : { pinned: thread.pinnedAt !== null };
   },
+  readThreadTitles: (environmentId, threadIds) =>
+    run(threadTitlesRead, { environmentId, input: { threadIds } }, "Add bot: look up thread"),
   threadDefaults: botModelSelection,
   newProjectId,
   newMessageId,

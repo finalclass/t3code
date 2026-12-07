@@ -82,6 +82,8 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
   const [created, setCreated] = useState(false);
   const [resuming, setResuming] = useState(false);
   const botsWithoutThread = useBotsWithoutThread();
+  const environmentName = (id: EnvironmentId) =>
+    allEnvironmentOptions.find((option) => option.environmentId === id)?.label ?? null;
   const selectedEnvironmentId = sent?.environmentId ?? chosenEnvironmentId ?? firstAvailableId;
   const environmentOptions = allEnvironmentOptions.filter(
     (option) => option.available || option.environmentId === selectedEnvironmentId,
@@ -134,6 +136,8 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
     });
     if (result._tag === "Failure") {
       setError(result.message);
+      // A refused project left nothing to find, so the name and environment can change again.
+      if (result.refused) setSent(null);
       setSubmitting(false);
       return;
     }
@@ -154,7 +158,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
   const resume = async (bot: (typeof botsWithoutThread)[number]) => {
     if (submitting || resuming) return;
     setResuming(true);
-    const result = await resumeBot(bot);
+    const result = await resumeBot(bot, environmentName(bot.project.environmentId));
     setResuming(false);
     if (result._tag === "Failure") {
       Dialog.alert(result.title, result.message);
@@ -318,6 +322,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                         <ListChoiceRow
                           key={bot.key}
                           label={bot.project.title}
+                          description={environmentName(bot.project.environmentId) ?? undefined}
                           leading={<BotIcon project={bot.project} size={24} />}
                           selected={false}
                           separated={index > 0}
