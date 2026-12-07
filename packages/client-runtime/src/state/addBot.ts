@@ -65,7 +65,8 @@ export interface AddBotClient {
   readonly hasScope: (environmentId: EnvironmentId, scope: AuthEnvironmentScope) => boolean;
   /** Null when the project hasn't loaded in time. */
   readonly waitForProject: (ref: ScopedProjectRef) => Promise<EnvironmentProject | null>;
-  readonly hasThread: (ref: ScopedThreadRef) => boolean;
+  /** The thread as the client's state has it, or null when the client has no such thread. */
+  readonly readThread: (ref: ScopedThreadRef) => { readonly pinned: boolean } | null;
   /** Null when the environment's settings aren't loaded. */
   readonly threadDefaults: (
     environmentId: EnvironmentId,
@@ -198,17 +199,29 @@ function fileFallbackInstruction(name: string, unwritten: ReadonlyArray<string>)
 }
 
 /**
- * Creates the bot's project in an empty folder and returns once the server accepts it. Everything
- * after it, waiting for the project to load included, is `finishBot`, which a retry runs again on
- * the same project.
+ * Creates the bot's project and returns once the server accepts it; `finishBot` does the rest. A
+ * retry passes back the ID `onSending` got as `projectId`, so a project made without an answer is
+ * returned instead of its folder being refused as taken.
  */
 export async function createBotProject(
   client: AddBotClient,
-  input: { readonly name: string; readonly environmentId: EnvironmentId },
+  input: {
+    readonly name: string;
+    readonly environmentId: EnvironmentId;
+    /** The ID an earlier try sent; that try may or may not have made the project. */
+    readonly projectId?: ProjectId;
+    readonly onSending?: (projectId: ProjectId) => void;
+  },
 ): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
   const { m } = client;
   const { environmentId } = input;
   const name = input.name.trim();
+  if (input.projectId !== undefined) {
+    const ref = scopeProjectRef(environmentId, input.projectId);
+    if ((await client.waitForProject(ref)) !== null) {
+      return { environmentId, projectId: input.projectId };
+    }
+  }
   if (!client.hasScope(environmentId, AuthOrchestrationOperateScope)) {
     throw new AddBotError({ message: m(msg("This connection cannot add projects.")) });
   }
@@ -226,7 +239,7 @@ export async function createBotProject(
           : m(msg("This bot can't be created on that environment.")),
     });
   }
-  const projectId = client.newProjectId();
+  const projectId = input.projectId ?? client.newProjectId();
   if (client.threadDefaults(environmentId, projectId)?.modelSelection == null) {
     throw noModelError(client);
   }
@@ -252,6 +265,7 @@ export async function createBotProject(
       ),
     });
   }
+  input.onSending?.(projectId);
   const created = await client.createProject(environmentId, {
     projectId,
     title: name,
@@ -265,18 +279,61 @@ export async function createBotProject(
   return { environmentId, projectId };
 }
 
+type FinishBotInput = {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  readonly icon: ProjectIconOverride | null;
+};
+
+const finishing = new WeakMap<AddBotClient, Map<string, Promise<ScopedThreadRef>>>();
+
 /**
- * Sets the icon, writes the missing files and starts the bot's thread unless it exists. Safe to
- * run again on a bot whose setup stopped part way.
+ * Sets the icon, writes the missing files, starts the bot's thread unless it exists and pins it
+ * unless it is pinned. Safe to run again on a bot whose setup stopped part way. A call while
+ * another for the same bot runs in this client joins it, so two never write the same files; the
+ * joining call's icon is dropped.
  */
-export async function finishBot(
+export function finishBot(client: AddBotClient, input: FinishBotInput): Promise<ScopedThreadRef> {
+  let running = finishing.get(client);
+  if (running === undefined) {
+    running = new Map();
+    finishing.set(client, running);
+  }
+  const key = `${input.environmentId}\u0000${input.projectId}`;
+  const current = running.get(key);
+  if (current !== undefined) return current;
+  const started = finishBotOnce(client, input).finally(() => running.delete(key));
+  running.set(key, started);
+  return started;
+}
+
+/** The server's refusal of a thread ID it has seen, a deleted thread's included. */
+function isThreadIdTaken(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { _tag, message } = error as { readonly _tag?: unknown; readonly message?: unknown };
+  return (
+    _tag === "OrchestratorThreadAlreadyExistsError" ||
+    (typeof message === "string" && message.includes("already exists. Use a new thread id"))
+  );
+}
+
+async function pinBotThread(client: AddBotClient, threadRef: ScopedThreadRef): Promise<void> {
+  const pinned = await client.pinThread(threadRef.environmentId, { threadId: threadRef.threadId });
+  if (pinned._tag === "Failure") {
+    throw new AddBotError({
+      message: client.m(
+        msg("The bot's thread started, but pinning it failed: {error}", {
+          error: failureText(client, pinned),
+        }),
+      ),
+    });
+  }
+}
+
+async function finishBotOnce(
   client: AddBotClient,
-  input: {
-    readonly environmentId: EnvironmentId;
-    readonly projectId: ProjectId;
-    readonly name: string;
-    readonly icon: ProjectIconOverride | null;
-  },
+  input: FinishBotInput,
 ): Promise<ScopedThreadRef> {
   const { m } = client;
   const { environmentId, projectId } = input;
@@ -298,7 +355,12 @@ export async function finishBot(
       client.reportStepFailure(m(msg("Couldn't set the bot's icon")), failureText(client, updated));
     }
   }
-  if (client.hasThread(threadRef)) return threadRef;
+  const existing = client.readThread(threadRef);
+  if (existing !== null) {
+    // The thread started but the pin never landed, as when the connection dropped in between.
+    if (!existing.pinned) await pinBotThread(client, threadRef);
+    return threadRef;
+  }
 
   const defaults = client.threadDefaults(environmentId, projectId);
   if (defaults === null || defaults.modelSelection === null) throw noModelError(client);
@@ -315,6 +377,14 @@ export async function finishBot(
   });
   const unwritten = plan.fallback.map((file) => file.relativePath);
   for (const file of plan.write) {
+    // Checked again just before writing, as another client may be adding the same bot. The server
+    // truncates on write, so this narrows that race but cannot close it (see FORK.md).
+    const now = await readOnDisk(client, environmentId, [`${workspaceRoot}/${file.relativePath}`]);
+    if (now === null) {
+      unwritten.push(file.relativePath);
+      continue;
+    }
+    if ((now[0] ?? null) !== null) continue;
     const written = await client.writeFile(environmentId, { cwd: workspaceRoot, ...file });
     if (written._tag !== "Success") unwritten.push(file.relativePath);
   }
@@ -345,12 +415,25 @@ export async function finishBot(
     createdAt,
   });
   if (started._tag === "Failure") {
+    if (isThreadIdTaken(squashAtomCommandFailure(started))) {
+      // Another client may have just started it; otherwise the server keeps a deleted thread's ID,
+      // and the client can't tell a deleted thread from one never made (see FORK.md).
+      const raced = client.readThread(threadRef);
+      if (raced !== null) {
+        if (!raced.pinned) await pinBotThread(client, threadRef);
+        return threadRef;
+      }
+      throw new AddBotError({
+        message: m(
+          msg(
+            "The server already had this bot's thread, most likely deleted, and won't start it again. Archive this bot and add a new one.",
+          ),
+        ),
+      });
+    }
     throw new AddBotError({ message: failureText(client, started) });
   }
   // Pinned threads stay in every shell snapshot, so the strip keeps the bot's status dot.
-  const pinned = await client.pinThread(environmentId, { threadId: threadRef.threadId });
-  if (pinned._tag === "Failure") {
-    client.reportStepFailure(m(msg("Couldn't pin the bot's thread")), failureText(client, pinned));
-  }
+  await pinBotThread(client, threadRef);
   return threadRef;
 }

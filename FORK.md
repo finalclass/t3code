@@ -47,16 +47,19 @@ client runs against an unmodified v0.1.13 server.
      `Jesteś botem „<nazwa>”. Przeczytaj AGENTS.md i potwierdź gotowość jednym zdaniem.`
   7. Pins that thread and opens it.
 
-  A failed icon update or pin shows an error toast and the bot still opens. If a later step fails
-  after the server accepts the project, including the project being slow to load, the dialog
-  keeps that project and offers Retry, which repeats steps 4–7 on it: files already there are left
-  alone, and a thread that already exists is not started again. Name, icon and environment are
+  A failed icon update shows an error toast and the bot still opens. A failed pin is an error like
+  a later step's (the dialog stays open with Retry; from the strip, an error toast and the bot does
+  not open). If a later step fails after the server accepts the project, including the project
+  being slow to load, the dialog keeps that project and offers Retry, which repeats steps 4–7 on
+  it: files already there are left alone, a thread that already exists is not started again, and
+  one that exists unpinned is pinned. Name, icon and environment are
   locked while a submit or retry runs. Only existing client commands are used.
 
   Known limit: Add bot checks the files' metadata and then writes them with `projects.writeFile`,
-  which has no create-if-missing mode. A file created between the check and the write, a retry
-  included, can be overwritten. Closing that gap needs a conditional write on the server, which
-  this fork does not change.
+  which has no create-if-missing mode. One client runs one setup of a bot at a time (a second
+  call joins the first) and checks each file again just before writing it, which narrows the gap
+  to that moment; another client, such as the app, writing the same file then can still be
+  overwritten. Closing it needs a conditional write on the server, which this fork does not change.
 
 ## How a bot is detected
 
@@ -74,7 +77,7 @@ A bot is a project whose workspace root is directly inside `<T3 home>/boty`. The
 - **Name and icon.** The bot's name is the project title, and its icon is the project icon. Both are
   edited in project settings.
 
-The bot's thread is pinned when it is created, best effort. Shell snapshots drop older settled threads
+The bot's thread is pinned when it is created; a retry pins one that started without its pin. Shell snapshots drop older settled threads
 unless they are pinned; the pin keeps the thread's shell loaded, so the strip can show its status dot.
 Identity does not depend on it. Without a loaded shell the icon has no dot, and a click asks the
 server for that thread id (`orchestration.getThreadTitles`, which lists archived threads but not
@@ -96,7 +99,13 @@ New files (all of the logic):
 - `packages/client-runtime/src/state/addBot.ts`, `addBot.test.ts`: the Add bot steps shared by the web client and the
   Android app: name check, project creation and the resumable finish step (`createBotProject`,
   `finishBot`). Each client passes an `AddBotClient` with its own commands, default model and error
-  display, so both create the same bot from the same template.
+  display, so both create the same bot from the same template. `finishBot` pins a bot's thread that
+  started without its pin, and fails when the pin fails, so the dialog's Retry pins it; a second
+  call for the same bot in the same client joins the running one.
+- `packages/client-runtime/src/state/botModel.ts`: the model and runtime mode a new bot starts
+  with, the same in both clients. It mirrors `apps/web/src/providerInstances.ts`;
+  `apps/web/src/components/bots/botModel.test.ts` checks it picks what the web client's own rule
+  picks, so rerun that test after an upstream change to `providerInstances.ts`.
 - `packages/client-runtime/src/state/botSearchTool.ts`: the memory search tool `narzedzia/szukaj.py`,
   verbatim (Python standard library only). Each call builds an SQLite FTS5 index of `pamiec/*.md`
   in memory, searches it and exits; it reads the entries and writes no file. Bots run it as
@@ -115,7 +124,7 @@ Upstream files touched (keep these in mind when rebasing):
 | `apps/web/src/components/Sidebar.tsx`        | +6 / −3 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps `projectGroups` with `withoutBotGroups` in the project filter options and in the stored-scope resolution. Renders `<BotStrip />` under the thread header. |
 | `apps/web/src/components/CommandPalette.tsx` | +2      | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                                                                        |
 | `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                           |
-| `packages/client-runtime/package.json`       | +8      | Export entries for `./state/bots` and `./state/add-bot`.                                                                                                                                                                                                                                  |
+| `packages/client-runtime/package.json`       | +12     | Export entries for `./state/bots`, `./state/bot-model` and `./state/add-bot`.                                                                                                                                                                                                             |
 
 The Android app's files are listed in [its own section](#android-app).
 
@@ -169,20 +178,38 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   The workflow publishes only APKs signed with the certificate in its `SIGNING_CERT_SHA256`.
 - **Not in this build:** T3 Connect and push notifications, which need upstream's accounts, and
   over-the-air updates, which would replace the fork's code. Only arm64 phones are supported.
-- **Bots in the app:** tapping a bot opens its thread; a bot whose setup stopped before its thread
-  gets it finished, as in the web client. The strip ends in `+`, which opens Add bot; with no bots
-  the strip is the `+` alone. The wide (tablet) layout has no strip and lists bots as ordinary
-  threads, with an "Add bot" button above the list. Add bot (`AddBotSheet.tsx`, `createBot.ts`)
-  runs the same steps and template as the web client (`addBot.ts`): name, environment and icon
-  (Lucide, emoji or initials, `BotIconPicker.tsx`), then opens the new bot's thread. A failed icon
-  update or pin shows an alert instead of a toast. The strip does not unarchive a bot's thread; do
-  that in the app under Settings → Archive.
+- **Bots in the app:** tapping a bot opens its thread. For a bot whose thread the server doesn't
+  list, the app asks first and then finishes its setup, as the web client's strip does without
+  asking. The strip ends in `+`, which opens Add bot; with no bots the strip is the `+` alone. The
+  wide (tablet) layout has no strip and lists bots as ordinary threads, with an "Add bot" button
+  above the list. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
+  model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,
+  emoji or initials, `BotIconPicker.tsx`; pasted emoji by `botEmoji.ts`), then opens the new bot's
+  thread. The sheet keeps the new project's ID from just before it is sent, so a retry after a lost
+  answer finds that project instead of calling its folder taken. Its "Finish a bot's setup" list,
+  in both layouts, shows bots with no thread in the list; a tap opens one or finishes its setup. A
+  failed icon update shows an alert instead of a toast. The strip does not unarchive a bot's
+  thread; do that in the app under Settings → Archive.
+- **Pasted emoji:** `botEmoji.ts` follows the web client's `firstEmoji` without `Intl.Segmenter`,
+  which Hermes lacks: it joins modifiers, selectors, keycaps, ZWJ sequences and flags itself, then
+  accepts the same pictographs, flags and keycaps. A grapheme the web client would join by other
+  rules, such as a combining mark after an emoji, is cut there.
 - **Bot icons:** the strip and the thread list's rows draw the Lucide icon, emoji or monogram picked
   in the web client (`BotIcon.tsx`), so bots in the wide layout's list show their icons too. This
   also applies to ordinary projects' threads, on phones as well. Only a project with no picked icon
   (no `projectIcon`) shows its favicon, or initials if there is no favicon. Lucide icons come from
   `lucide-react-native`; while they load, and for names it doesn't have, initials are shown. Other
   places, such as project pickers, still show initials for nearly all Lucide icons.
+- **Known limitation, adding the same bot from two clients:** one client never runs two setups of
+  the same bot at once, and it checks each template file again just before writing it. Two
+  clients, such as the web client and the app, can still both write a file in the moment between
+  that check and the write, because the server's `writeFile` truncates. Closing that needs a
+  create-only write on the server.
+- **Known limitation, deleted bot threads:** the server hides deleted threads from every read the
+  client has, so a deleted bot's thread looks like a setup that stopped before its thread. The app
+  asks before finishing it; finishing writes any missing template files, then the server refuses
+  the thread because it keeps deleted threads' IDs, and the app says to archive the bot and add a
+  new one. Telling the two apart needs the server to report deleted IDs.
 - **Known limitation:** if a bot's thread exists but its details can't be read, for example because
   the connection dropped, upstream's thread screen (`ThreadRouteScreen.tsx`) may open a new thread
   draft in the server's first project, as it does for any thread. The fork leaves that file alone.

@@ -3,24 +3,18 @@ import {
   createBotProject as createSharedBotProject,
   finishBot as finishSharedBot,
 } from "@t3tools/client-runtime/state/add-bot";
+import { botThreadDefaultsFor } from "@t3tools/client-runtime/state/bot-model";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
-  ModelSelection,
   ProjectIconOverride,
   ProjectId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { m } from "../../i18n/messages";
 import { newMessageId, newProjectId } from "../../lib/utils";
-import {
-  resolveDefaultProviderModelSelection,
-  resolveProjectDefaultProviderModelSelection,
-} from "../../providerInstances";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProjects, readThreadShell, waitForProject } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
@@ -33,41 +27,21 @@ import { toastManager } from "../ui/toast";
 // Fork: the steps live in client-runtime's add-bot, shared with the mobile client.
 export { botNameProblem, isAddBotError } from "@t3tools/client-runtime/state/add-bot";
 
-/**
- * The model a new thread in the project would start with: its configured default, else the
- * composer's sticky pick, else the first available provider's default, then the usage-limit
- * fallback, as `useHandleNewThread` resolves it.
- */
+/** The bot's model and runtime mode, by the rule shared with the mobile client. */
 function botModelSelection(environmentId: EnvironmentId, projectId: ProjectId) {
   const settings = readEnvironment(environmentId)?.serverConfig?.settings;
-  const providers = readEnvironmentProviders(environmentId) ?? [];
   if (!settings) return null;
-  const projectSettings = resolveProjectSettings(settings, projectId, undefined).settings;
   const { stickyActiveProvider, stickyModelSelectionByProvider } = useComposerDraftStore.getState();
-  const sticky =
-    stickyActiveProvider === null
-      ? null
-      : resolveDefaultProviderModelSelection(
-          providers,
-          stickyModelSelectionByProvider[stickyActiveProvider] ?? null,
-        );
-  const configured = projectSettings.defaultModelSelection ?? null;
-  const defaultSelection: ModelSelection | null =
-    configured ??
-    sticky ??
-    resolveProjectDefaultProviderModelSelection(providers, settings, projectId);
-  const resolution = resolveNewThreadModelSelection({
-    defaultSelection,
-    fallbackSelection: settings.fallbackModelSelection ?? null,
-    providers,
+  return botThreadDefaultsFor({
     settings,
+    providers: readEnvironmentProviders(environmentId) ?? [],
     projectId,
+    sticky:
+      stickyActiveProvider === null
+        ? null
+        : { selection: stickyModelSelectionByProvider[stickyActiveProvider] ?? null },
     now: Date.now(),
   });
-  return {
-    modelSelection: resolution.selection,
-    runtimeMode: projectSettings.defaultRuntimeMode,
-  };
 }
 
 async function run<W, A, E>(
@@ -85,7 +59,10 @@ const client: AddBotClient = {
     readEnvironment(environmentId)?.serverConfig?.newProjectsRoot,
   hasScope: readEnvironmentScope,
   waitForProject: (ref) => waitForProject(ref).catch(() => null),
-  hasThread: (ref) => readThreadShell(ref) !== null,
+  readThread: (ref) => {
+    const thread = readThreadShell(ref);
+    return thread === null ? null : { pinned: thread.pinnedAt !== null };
+  },
   threadDefaults: botModelSelection,
   newProjectId,
   newMessageId,

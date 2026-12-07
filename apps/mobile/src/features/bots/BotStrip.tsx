@@ -1,28 +1,19 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { botThreadLookupAction, type Bot } from "@t3tools/client-runtime/state/bots";
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import type { Bot } from "@t3tools/client-runtime/state/bots";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useLayoutEffect, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
 import { AddBotButton } from "./AddBotSheet";
 import { BotIcon } from "./BotIcon";
-import { startBot } from "./createBot";
+import { confirmFinishBot, lookUpBotThread, startBot } from "./createBot";
 import { useBots } from "./useBots";
-
-const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:orchestration:thread-titles-read",
-  tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
-});
 
 const DOT_CLASS_NAME = {
   attention: "bg-warning-foreground",
@@ -117,7 +108,6 @@ function BotButton({
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
-  const readThreadTitles = useAtomCommand(threadTitlesRead, { reportFailure: false });
   const { project } = bot;
   // Only this bot's shell, so other threads' updates do not repaint its status.
   const thread = useQuietThreadShell(scopeThreadRef(project.environmentId, bot.threadId));
@@ -151,22 +141,23 @@ function BotButton({
     const stopListening = navigation.addListener("blur", () => {
       leftHome = true;
     });
-    const titles = await readThreadTitles({
-      environmentId: project.environmentId,
-      input: { threadIds: [bot.threadId] },
-    });
+    const action = await lookUpBotThread(bot);
     stopListening();
     if (!isLatestTap() || hides.current !== hidesAtTap || leftHome || !navigation.isFocused()) {
       return;
     }
-    switch (botThreadLookupAction(bot.threadId, titles._tag === "Success" ? titles.value : null)) {
+    switch (action) {
       case "open":
         onOpen();
         return;
       case "finish":
-        // As the web client's strip does: write what is missing and start the thread.
+        // Unlike the web client's strip, asks first: the thread may have been deleted on purpose.
         if (starting.current) return;
         starting.current = true;
+        if (!(await confirmFinishBot(bot))) {
+          starting.current = false;
+          return;
+        }
         const failure = await startBot(project);
         starting.current = false;
         if (failure !== null) {

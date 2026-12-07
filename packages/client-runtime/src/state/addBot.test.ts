@@ -40,7 +40,7 @@ function fakeClient(overrides: Partial<AddBotClient> = {}) {
         environmentId: ref.environmentId,
         workspaceRoot: "/home/u/.t3/boty/pomocnik",
       } as unknown as EnvironmentProject),
-    hasThread: () => false,
+    readThread: () => null,
     threadDefaults: () => ({ modelSelection, runtimeMode: "full-access" }),
     newProjectId: () => projectId,
     newMessageId: () => MessageId.make("message-1"),
@@ -60,8 +60,14 @@ function fakeClient(overrides: Partial<AddBotClient> = {}) {
 describe("createBotProject", () => {
   it("creates the project in the bots folder under the T3 home", async () => {
     const { client, calls } = fakeClient();
-    const created = await createBotProject(client, { name: " Pomocnik ", environmentId });
+    const sending: Array<ProjectId> = [];
+    const created = await createBotProject(client, {
+      name: " Pomocnik ",
+      environmentId,
+      onSending: (id) => sending.push(id),
+    });
     expect(created).toEqual({ environmentId, projectId });
+    expect(sending).toEqual([projectId]);
     expect(calls).toEqual([
       {
         step: "createProject",
@@ -85,6 +91,31 @@ describe("createBotProject", () => {
       "already exists",
     );
     expect(calls).toEqual([]);
+  });
+
+  it("returns the project an earlier try made although its answer was lost", async () => {
+    const { client, calls } = fakeClient();
+    const kept = ProjectId.make("project-kept");
+    const created = await createBotProject(client, {
+      name: "Pomocnik",
+      environmentId,
+      projectId: kept,
+    });
+    expect(created).toEqual({ environmentId, projectId: kept });
+    expect(calls).toEqual([]);
+  });
+
+  it("creates under the kept ID when the earlier try never reached the server", async () => {
+    const { client, calls } = fakeClient({ waitForProject: () => Promise.resolve(null) });
+    const kept = ProjectId.make("project-kept");
+    await createBotProject(client, {
+      name: "Pomocnik",
+      environmentId,
+      projectId: kept,
+    });
+    expect(
+      calls.map((call) => [call.step, (call.input as { projectId: ProjectId }).projectId]),
+    ).toEqual([["createProject", kept]]);
   });
 
   it("refuses when no model can start the bot", async () => {
@@ -134,15 +165,122 @@ describe("finishBot", () => {
     expect(turn.message.text.startsWith(botFirstMessage("Pomocnik"))).toBe(true);
   });
 
-  it("only sets the icon when the bot's thread already exists", async () => {
-    const { client, calls } = fakeClient({ hasThread: (_ref: ScopedThreadRef) => true });
+  it("only sets the icon when the bot's thread already exists and is pinned", async () => {
+    const { client, calls } = fakeClient({
+      readThread: (_ref: ScopedThreadRef) => ({ pinned: true }),
+    });
     await finishBot(client, input);
     expect(calls.map((call) => call.step)).toEqual(["updateProject"]);
   });
 
-  it("reports a failed pin and still returns the thread", async () => {
-    const { client, calls } = fakeClient({ pinThread: failed });
+  it("pins a thread that started without its pin", async () => {
+    const { client, calls } = fakeClient({ readThread: () => ({ pinned: false }) });
     await finishBot(client, input);
-    expect(calls.at(-1)).toEqual({ step: "report", input: "Couldn't pin the bot's thread" });
+    expect(calls.map((call) => call.step)).toEqual(["updateProject", "pinThread"]);
+  });
+
+  it("fails on a failed pin, and a retry pins the thread that started", async () => {
+    let thread: { readonly pinned: boolean } | null = null;
+    let pinFails = true;
+    const { client, calls } = fakeClient({
+      readThread: () => thread,
+      startTurn: (_environmentId, input) => {
+        calls.push({ step: "startTurn", input });
+        thread = { pinned: false };
+        return ok();
+      },
+      pinThread: (_environmentId, input) => {
+        calls.push({ step: "pinThread", input });
+        return pinFails ? failed() : ok();
+      },
+    });
+    await expect(finishBot(client, input)).rejects.toThrow("pinning it failed");
+    pinFails = false;
+    calls.length = 0;
+    await finishBot(client, input);
+    expect(calls.map((call) => call.step)).toEqual(["updateProject", "pinThread"]);
+  });
+
+  it("joins a run already finishing the same bot", async () => {
+    const { client, calls } = fakeClient();
+    const [first, second] = await Promise.all([
+      finishBot(client, input),
+      finishBot(client, { ...input, icon: null }),
+    ]);
+    expect(second).toBe(first);
+    expect(calls.filter((call) => call.step === "writeFile")).toHaveLength(
+      botFiles("Pomocnik").length,
+    );
+    expect(calls.filter((call) => call.step === "startTurn")).toHaveLength(1);
+    // A later call, once the first is done, runs on its own.
+    await finishBot(client, input);
+    expect(calls.filter((call) => call.step === "startTurn")).toHaveLength(2);
+  });
+
+  it("skips a file that appeared after the first check", async () => {
+    const { client, calls } = fakeClient({
+      readMetadata: (_environmentId, paths) =>
+        Promise.resolve(
+          AsyncResult.success({
+            entries: paths.map((path) =>
+              paths.length === 1 && path.endsWith("/AGENTS.md")
+                ? ({ kind: "file" } as never)
+                : null,
+            ),
+          }),
+        ),
+    });
+    await finishBot(client, input);
+    const written = calls
+      .filter((call) => call.step === "writeFile")
+      .map((call) => (call.input as { relativePath: string }).relativePath);
+    expect(written).not.toContain("AGENTS.md");
+    expect(written).toHaveLength(botFiles("Pomocnik").length - 1);
+  });
+
+  it("asks the agent for a file it could not check again before writing", async () => {
+    const { client, calls } = fakeClient({
+      readMetadata: (_environmentId, paths) =>
+        paths.length === 1
+          ? Promise.resolve(AsyncResult.failure(Cause.fail(new Error("gone"))))
+          : Promise.resolve(AsyncResult.success({ entries: paths.map(() => null) })),
+    });
+    await finishBot(client, input);
+    expect(calls.filter((call) => call.step === "writeFile")).toEqual([]);
+    const turn = calls.find((call) => call.step === "startTurn")?.input as {
+      readonly message: { readonly text: string };
+    };
+    expect(turn.message.text).toContain("AGENTS.md");
+  });
+
+  it("explains a thread ID the server keeps for a deleted thread", async () => {
+    const taken = () =>
+      Promise.resolve(
+        AsyncResult.failure<unknown, unknown>(
+          Cause.fail(new Error("Thread x already exists. Use a new thread id.")),
+        ),
+      );
+    const { client } = fakeClient({ startTurn: taken });
+    await expect(finishBot(client, input)).rejects.toThrow("Archive this bot and add a new one");
+  });
+
+  it("pins the thread another client started first", async () => {
+    let thread: { readonly pinned: boolean } | null = null;
+    const { client, calls } = fakeClient({
+      readThread: () => thread,
+      startTurn: () => {
+        thread = { pinned: false };
+        return Promise.resolve(
+          AsyncResult.failure<unknown, unknown>(
+            Cause.fail(new Error("Thread x already exists. Use a new thread id.")),
+          ),
+        );
+      },
+    });
+    await expect(finishBot(client, input)).resolves.toEqual({
+      environmentId,
+      threadId: botThreadIdFor(projectId),
+    });
+    expect(calls.at(-1)?.step).toBe("pinThread");
   });
 });

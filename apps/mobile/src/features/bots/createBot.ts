@@ -6,25 +6,26 @@ import {
   finishBot as finishSharedBot,
   isAddBotError,
 } from "@t3tools/client-runtime/state/add-bot";
-import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { botThreadDefaultsFor } from "@t3tools/client-runtime/state/bot-model";
+import { botThreadLookupAction, type Bot } from "@t3tools/client-runtime/state/bots";
+import {
+  createEnvironmentRpcCommand,
+  executeAtomQuery,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
   MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
   type ProjectIconOverride,
   ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { msg } from "gt-react-native";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
-import {
-  buildModelOptions,
-  resolveDefaultableModelSelection,
-  resolveNewTaskModelSelection,
-} from "../../lib/modelOptions";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { waitForProject } from "../../state/entities";
@@ -41,50 +42,21 @@ function readServerConfig(environmentId: EnvironmentId) {
   return appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
 }
 
-/**
- * The model a new thread in the project would start with, as the web client picks it for a bot:
- * the project's default, else the composer's sticky pick, else the first available model, then
- * the usage-limit fallback.
- */
+/** The bot's model and runtime mode, by the rule shared with the web client. */
 function botThreadDefaults(
   environmentId: EnvironmentId,
   projectId: ProjectId,
 ): BotThreadDefaults | null {
   const config = readServerConfig(environmentId);
   if (!config) return null;
-  const projectSettings = resolveProjectSettings(config.settings, projectId).settings;
-  const projectDefaultSelection = resolveDefaultableModelSelection(
-    config,
-    projectSettings.defaultModelSelection ?? null,
+  const sticky = appAtomRegistry.get(stickyComposerModelSelectionAtom);
+  return botThreadDefaultsFor({
+    settings: config.settings,
+    providers: config.providers,
     projectId,
-  );
-  const stickySelection = resolveDefaultableModelSelection(
-    config,
-    appAtomRegistry.get(stickyComposerModelSelectionAtom),
-    projectId,
-  );
-  const defaultSelection = resolveNewTaskModelSelection({
-    draftSelection: null,
-    projectDefaultSelection,
-    stickySelection,
-    modelOptions: buildModelOptions(
-      config,
-      projectDefaultSelection ?? stickySelection,
-      undefined,
-      projectId,
-    ),
+    sticky: sticky === null ? null : { selection: sticky },
+    now: Date.now(),
   });
-  return {
-    modelSelection: resolveNewThreadModelSelection({
-      defaultSelection,
-      fallbackSelection: config.settings.fallbackModelSelection ?? null,
-      providers: config.providers,
-      settings: config.settings,
-      projectId,
-      now: Date.now(),
-    }).selection,
-    runtimeMode: projectSettings.defaultRuntimeMode,
-  };
 }
 
 async function run<W, A, E>(
@@ -101,7 +73,10 @@ const client: AddBotClient = {
   readNewProjectsRoot: (environmentId) => readServerConfig(environmentId)?.newProjectsRoot,
   hasScope: readEnvironmentScope,
   waitForProject: (ref) => waitForProject(ref),
-  hasThread: (ref) => appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref)) !== null,
+  readThread: (ref) => {
+    const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+    return thread === null ? null : { pinned: thread.pinnedAt !== null };
+  },
   threadDefaults: botThreadDefaults,
   newProjectId: () => ProjectId.make(uuidv4()),
   newMessageId: () => MessageId.make(uuidv4()),
@@ -125,15 +100,14 @@ const client: AddBotClient = {
 };
 
 /** Creates the bot's project; `finishBot` does the rest, and a retry runs only that. */
-export function createBotProject(input: {
-  readonly name: string;
-  readonly environmentId: EnvironmentId;
-}): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
+function createBotProject(
+  input: Parameters<typeof createSharedBotProject>[1],
+): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
   return createSharedBotProject(client, input);
 }
 
 /** Sets the icon, writes the missing files and starts the bot's thread unless it exists. */
-export function finishBot(input: {
+function finishBot(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly name: string;
@@ -155,26 +129,75 @@ type BotProject = { readonly environmentId: EnvironmentId; readonly projectId: P
  * Outside the component, because React Compiler can't compile this try/catch.
  */
 export async function addBot(input: {
-  readonly created: BotProject | null;
+  /** The project an earlier try sent, which the server may or may not have made. */
+  readonly sent: BotProject | null;
+  /** Whether the server confirmed `sent`. */
+  readonly created: boolean;
   readonly name: string;
   readonly environmentId: EnvironmentId;
   readonly icon: ProjectIconOverride;
+  /** Called with the project's ID before the create is sent, so a retry can look for it. */
+  readonly onSent: (project: BotProject) => void;
   /** Called once the server accepts the project, so a retry only finishes it. */
-  readonly onCreated: (project: BotProject) => void;
+  readonly onCreated: () => void;
 }): Promise<
   | { readonly _tag: "Success"; readonly threadRef: ScopedThreadRef }
   | { readonly _tag: "Failure"; readonly message: string }
 > {
   try {
+    const environmentId = input.sent?.environmentId ?? input.environmentId;
     const project =
-      input.created ??
-      (await createBotProject({ name: input.name, environmentId: input.environmentId }));
-    input.onCreated(project);
+      input.created && input.sent !== null
+        ? input.sent
+        : await createBotProject({
+            name: input.name,
+            environmentId,
+            ...(input.sent === null ? {} : { projectId: input.sent.projectId }),
+            onSending: (projectId) => input.onSent({ environmentId, projectId }),
+          });
+    input.onCreated();
     const threadRef = await finishBot({ ...project, name: input.name, icon: input.icon });
     return { _tag: "Success", threadRef };
   } catch (cause) {
     return { _tag: "Failure", message: errorText(cause) };
   }
+}
+
+const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:orchestration:thread-titles-read",
+  tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
+});
+
+/** Whether the server has the bot's thread ("open"), lacks it ("finish"), or can't say. */
+export async function lookUpBotThread(bot: Bot): Promise<"open" | "finish" | "error"> {
+  const titles = await runAtomCommand(
+    appAtomRegistry,
+    threadTitlesRead,
+    { environmentId: bot.project.environmentId, input: { threadIds: [bot.threadId] } },
+    { label: "Add bot: look up thread", reportFailure: false },
+  );
+  return botThreadLookupAction(bot.threadId, titles._tag === "Success" ? titles.value : null);
+}
+
+/**
+ * Asks before finishing a bot whose thread the server doesn't list. That is a setup that stopped
+ * part way, or a thread someone deleted: the server hides deleted threads from every read, so the
+ * client can't tell the two apart (see FORK.md).
+ */
+export function confirmFinishBot(bot: Bot): Promise<boolean> {
+  return new Promise((resolve) => {
+    Dialog.confirm({
+      title: m(msg("Finish setting up {bot}?", { bot: bot.project.title })),
+      message: m(
+        msg(
+          "The server has no thread for this bot. If its setup stopped part way, this writes its missing files and starts it. If its thread was deleted, it can't start again: archive the bot and add a new one instead.",
+        ),
+      ),
+      confirmText: m(msg("Finish setup")),
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
 }
 
 /** Finishes a bot whose setup stopped before its thread; the error's text, or null when done. */
@@ -194,4 +217,28 @@ export async function startBot(project: {
   } catch (cause) {
     return errorText(cause);
   }
+}
+
+/** A tap on a bot without a live thread, outside the strip: what to show next. */
+export async function resumeBot(
+  bot: Bot,
+): Promise<
+  | { readonly _tag: "Open" }
+  | { readonly _tag: "Cancelled" }
+  | { readonly _tag: "Failure"; readonly title: string; readonly message: string }
+> {
+  const action = await lookUpBotThread(bot);
+  if (action === "open") return { _tag: "Open" };
+  if (action === "error") {
+    return {
+      _tag: "Failure",
+      title: m(msg("Couldn't open the bot")),
+      message: m(msg("Check the connection to its server and try again.")),
+    };
+  }
+  if (!(await confirmFinishBot(bot))) return { _tag: "Cancelled" };
+  const failure = await startBot(bot.project);
+  return failure === null
+    ? { _tag: "Open" }
+    : { _tag: "Failure", title: m(msg("Couldn't start the bot")), message: failure };
 }

@@ -12,11 +12,13 @@ import { Button } from "../../components/ui/Button";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { projectAutoMonogram } from "../../lib/projectIcon";
-import { useProjects, useServerConfigs } from "../../state/entities";
+import * as Dialog from "../../components/ui/Dialog";
+import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { LucideAwareProjectFavicon } from "./BotIcon";
-import { addBot, botNameProblem } from "./createBot";
+import { BotIcon, LucideAwareProjectFavicon } from "./BotIcon";
+import { addBot, botNameProblem, resumeBot } from "./createBot";
+import { useBots } from "./useBots";
 
 const BotIconPicker = lazy(() => import("./BotIconPicker"));
 
@@ -47,6 +49,17 @@ function useBotEnvironmentOptions() {
     );
 }
 
+/**
+ * Bots the client has no live thread for: a setup that stopped part way, but also a thread that
+ * is archived, deleted or settled below the snapshot's cut, which a tap tells apart.
+ */
+function useBotsWithoutThread() {
+  const bots = useBots();
+  const threads = useThreadShells();
+  const live = new Set(threads.map((thread) => `${thread.environmentId}:${thread.id}`));
+  return bots.filter((bot) => !live.has(`${bot.project.environmentId}:${bot.threadId}`));
+}
+
 function AddBotSheet(props: { readonly onClose: () => void }) {
   const gt = useGT();
   const selectDetail = useSelectWorkspaceDetail();
@@ -60,12 +73,16 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
   const [chosenEnvironmentId, setChosenEnvironmentId] = useState(firstAvailableId);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Set once the server accepts the project, so a retry finishes it instead of making another.
-  const [created, setCreated] = useState<{
+  // Kept from just before the create is sent, so a retry after a lost answer finds that project
+  // instead of refusing its folder as taken; `created` once the server confirmed it.
+  const [sent, setSent] = useState<{
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   } | null>(null);
-  const selectedEnvironmentId = chosenEnvironmentId ?? firstAvailableId;
+  const [created, setCreated] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const botsWithoutThread = useBotsWithoutThread();
+  const selectedEnvironmentId = sent?.environmentId ?? chosenEnvironmentId ?? firstAvailableId;
   const environmentOptions = allEnvironmentOptions.filter(
     (option) => option.available || option.environmentId === selectedEnvironmentId,
   );
@@ -85,7 +102,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
   });
   // While submitting, the new project's own shell would read as a taken folder.
   const nameError =
-    submitting || created !== null
+    submitting || sent !== null
       ? null
       : check.problem === "taken"
         ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
@@ -96,21 +113,24 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
             : null;
 
   const canSubmit =
-    (created !== null || check.problem === null) &&
+    (sent !== null || check.problem === null) &&
     environmentId !== null &&
     !environmentUnavailable &&
-    !submitting;
+    !submitting &&
+    !resuming;
 
   const submit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
     const result = await addBot({
+      sent,
       created,
       name,
       environmentId,
       icon: shownIcon,
-      onCreated: setCreated,
+      onSent: setSent,
+      onCreated: () => setCreated(true),
     });
     if (result._tag === "Failure") {
       setError(result.message);
@@ -128,7 +148,27 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
   };
 
   const close = () => {
-    if (!submitting) props.onClose();
+    if (!submitting && !resuming) props.onClose();
+  };
+
+  const resume = async (bot: (typeof botsWithoutThread)[number]) => {
+    if (submitting || resuming) return;
+    setResuming(true);
+    const result = await resumeBot(bot);
+    setResuming(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(result.title, result.message);
+      return;
+    }
+    if (result._tag === "Cancelled") return;
+    props.onClose();
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: String(bot.project.environmentId),
+        threadId: String(bot.threadId),
+      },
+    });
   };
 
   return (
@@ -141,9 +181,9 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
               presentation="inline"
               title={gt("Add bot")}
               onCancel={close}
-              dismissDisabled={submitting}
+              dismissDisabled={submitting || resuming}
               confirm={{
-                label: submitting ? gt("Adding…") : created !== null ? gt("Retry") : gt("Add bot"),
+                label: submitting ? gt("Adding…") : sent !== null ? gt("Retry") : gt("Add bot"),
                 onPress: () => void submit(),
                 disabled: !canSubmit,
                 loading: submitting,
@@ -186,7 +226,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                     <TextInput
                       accessibilityLabel={gt("Name")}
                       autoFocus
-                      editable={!submitting && created === null}
+                      editable={!submitting && sent === null}
                       placeholderTextColorClassName="accent-placeholder"
                       selectionColorClassName="accent-focus/32"
                       cursorColorClassName="accent-focus"
@@ -232,7 +272,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                           label={option.label}
                           selected={option.environmentId === environmentId}
                           separated={index > 0}
-                          disabled={!option.available || submitting || created !== null}
+                          disabled={!option.available || submitting || sent !== null}
                           onPress={() => setChosenEnvironmentId(option.environmentId)}
                         />
                       ))}
@@ -248,12 +288,46 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                   ) : null}
                 </View>
 
-                {created !== null ? (
+                {created ? (
                   <Text className="text-sm text-foreground-muted">
                     <T>The bot's project exists. Retrying finishes its setup.</T>
                   </Text>
+                ) : sent !== null && !submitting ? (
+                  <Text className="text-sm text-foreground-muted">
+                    <T>
+                      The server may have made the bot's project without answering. Retrying looks
+                      for it and finishes its setup.
+                    </T>
+                  </Text>
                 ) : null}
                 {error ? <Text className="text-sm text-danger-foreground">{error}</Text> : null}
+
+                {botsWithoutThread.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="text-sm font-t3-medium text-foreground">
+                      <T>Finish a bot's setup</T>
+                    </Text>
+                    <Text className="text-sm text-foreground-muted">
+                      <T>
+                        These bots have no thread in your list. Tap one to open it, or to finish its
+                        setup if it stopped part way.
+                      </T>
+                    </Text>
+                    <View className="overflow-hidden rounded-xl">
+                      {botsWithoutThread.map((bot, index) => (
+                        <ListChoiceRow
+                          key={bot.key}
+                          label={bot.project.title}
+                          leading={<BotIcon project={bot.project} size={24} />}
+                          selected={false}
+                          separated={index > 0}
+                          disabled={submitting || resuming}
+                          onPress={() => void resume(bot)}
+                        />
+                      ))}
+                    </View>
+                  </View>
+                ) : null}
               </ScrollView>
             </KeyboardAvoidingView>
           </SafeAreaView>

@@ -8,6 +8,7 @@ import { Pressable, TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { countGlyphs, projectIconColorClassNames } from "../../lib/projectIcon";
+import { firstEmoji } from "./botEmoji";
 import { lucideIconByName, lucideIconNames, ThemedLucideIcon } from "./LucideBotIcon";
 
 // The web client's picker lists (apps/web/src/projectIconOptions.ts), so both offer the same.
@@ -74,31 +75,6 @@ const EMOJIS: ReadonlyArray<{ readonly emoji: string; readonly label: string }> 
 
 // ProjectMonogramText's pattern; the server also allows at most two glyphs.
 const MONOGRAM_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}‌‍]*$/u;
-
-/** A pasted emoji: its first code point with the joiners, modifiers and selectors that follow. */
-function firstEmoji(text: string): string | null {
-  const points = Array.from(text.trim());
-  const first = points[0];
-  if (first === undefined || (first.codePointAt(0) ?? 0) < 0x2000) return null;
-  let emoji = first;
-  for (let index = 1; index < points.length; index += 1) {
-    const point = points[index] ?? "";
-    const code = point.codePointAt(0) ?? 0;
-    const previous = points[index - 1]?.codePointAt(0) ?? 0;
-    const continues =
-      code === 0xfe0f ||
-      code === 0x20e3 ||
-      (code >= 0x1f3fb && code <= 0x1f3ff) ||
-      (code >= 0xe0020 && code <= 0xe007f) ||
-      code === 0x200d ||
-      previous === 0x200d ||
-      // A flag is two regional indicators.
-      (index === 1 && code >= 0x1f1e6 && code <= 0x1f1ff && previous >= 0x1f1e6);
-    if (!continues) break;
-    emoji += point;
-  }
-  return emoji.length <= 32 ? emoji : null;
-}
 
 function searchIcons(query: string): ReadonlyArray<string> {
   const normalized = query.trim().toLowerCase().replaceAll(/\s+/g, "-");
