@@ -47,7 +47,8 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
-import { ProjectFavicon } from "../../components/ProjectFavicon";
+// Fork: draws Lucide project icons too (bots in the wide layout).
+import { LucideAwareProjectFavicon as ProjectFavicon } from "../bots/BotIcon";
 import {
   ProviderIcon,
   ProviderInstanceIcon,

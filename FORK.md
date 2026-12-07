@@ -168,11 +168,12 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
   setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
   Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
-- **Bot icons:** the strip draws the Lucide icon, emoji or monogram picked in the web client
-  (`BotIcon.tsx`). Only a bot with no picked icon (no `projectIcon`) shows its project's favicon, or
-  initials if there is no favicon. Lucide icons come from `lucide-react-native`; while they load, and
-  for names it doesn't have, the strip shows initials. Outside the strip, upstream's app still shows
-  initials for nearly all Lucide icons.
+- **Bot icons:** the strip and the thread list's rows draw the Lucide icon, emoji or monogram picked
+  in the web client (`BotIcon.tsx`), so bots in the wide layout's list show their icons too. This
+  also applies to ordinary projects' threads, on phones as well. Only a project with no picked icon
+  (no `projectIcon`) shows its favicon, or initials if there is no favicon. Lucide icons come from
+  `lucide-react-native`; while they load, and for names it doesn't have, initials are shown. Other
+  places, such as project pickers, still show initials for nearly all Lucide icons.
 - **Known limitation:** if a bot's thread exists but its details can't be read, for example because
   the connection dropped, upstream's thread screen (`ThreadRouteScreen.tsx`) may open a new thread
   draft in the server's first project, as it does for any thread. The fork leaves that file alone.
@@ -182,7 +183,9 @@ When moving to a new upstream tag:
 1. Carry over the new files: `.github/workflows/fork-android-apk.yml`, `apps/mobile/fork/` and
    `apps/mobile/src/features/bots/`.
 2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
-   `src/features/home/HomeRouteScreen.tsx` (strip and thread filter), and the brand in
+   `src/features/home/HomeRouteScreen.tsx` (strip and thread filter),
+   `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
+   `BotIcon.tsx`), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
    stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.
