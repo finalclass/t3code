@@ -93,6 +93,10 @@ New files (all of the logic):
   folder names and the existing-folder rule, templates.
 - `packages/client-runtime/src/state/botClaudeHooks.ts`: the Claude Code hook files, verbatim. After a
   compaction they give a Claude bot its `pamiec/stan-biezacy.md` again.
+- `packages/client-runtime/src/state/addBot.ts`, `addBot.test.ts`: the Add bot steps shared by the web client and the
+  Android app: name check, project creation and the resumable finish step (`createBotProject`,
+  `finishBot`). Each client passes an `AddBotClient` with its own commands, default model and error
+  display, so both create the same bot from the same template.
 - `packages/client-runtime/src/state/botSearchTool.ts`: the memory search tool `narzedzia/szukaj.py`,
   verbatim (Python standard library only). Each call builds an SQLite FTS5 index of `pamiec/*.md`
   in memory, searches it and exits; it reads the entries and writes no file. Bots run it as
@@ -100,8 +104,8 @@ New files (all of the logic):
 - `apps/web/src/components/bots/useBots.ts`: hooks that feed the sidebar and strip.
 - `apps/web/src/components/bots/BotStrip.tsx`: the icon row.
 - `apps/web/src/components/bots/AddBotDialog.tsx`: the dialog and its open/close store.
-- `apps/web/src/components/bots/createBot.ts`: project creation, the resumable finish step
-  (`finishBot`, also used by the strip) and default-model choice.
+- `apps/web/src/components/bots/createBot.ts`: the web client's `AddBotClient` (commands, toasts)
+  and default-model choice around `addBot.ts` (`finishBot` is also used by the strip).
 - `apps/web/src/components/bots/addBotPaletteItem.tsx`: the command palette entry.
 
 Upstream files touched (keep these in mind when rebasing):
@@ -111,7 +115,7 @@ Upstream files touched (keep these in mind when rebasing):
 | `apps/web/src/components/Sidebar.tsx`        | +6 / −3 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps `projectGroups` with `withoutBotGroups` in the project filter options and in the stored-scope resolution. Renders `<BotStrip />` under the thread header. |
 | `apps/web/src/components/CommandPalette.tsx` | +2      | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                                                                        |
 | `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                           |
-| `packages/client-runtime/package.json`       | +4      | Export entry for `./state/bots`.                                                                                                                                                                                                                                                          |
+| `packages/client-runtime/package.json`       | +8      | Export entries for `./state/bots` and `./state/add-bot`.                                                                                                                                                                                                                                  |
 
 The Android app's files are listed in [its own section](#android-app).
 
@@ -165,9 +169,14 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   The workflow publishes only APKs signed with the certificate in its `SIGNING_CERT_SHA256`.
 - **Not in this build:** T3 Connect and push notifications, which need upstream's accounts, and
   over-the-air updates, which would replace the fork's code. Only arm64 phones are supported.
-- **Bots in the app:** tapping a bot opens its thread. Adding a bot and finishing an interrupted
-  setup need the web client. The strip does not unarchive a bot's thread; do that in the app under
-  Settings → Archive. The wide (tablet) layout has no strip and lists bots as ordinary threads.
+- **Bots in the app:** tapping a bot opens its thread; a bot whose setup stopped before its thread
+  gets it finished, as in the web client. The strip ends in `+`, which opens Add bot; with no bots
+  the strip is the `+` alone. The wide (tablet) layout has no strip and lists bots as ordinary
+  threads, with an "Add bot" button above the list. Add bot (`AddBotSheet.tsx`, `createBot.ts`)
+  runs the same steps and template as the web client (`addBot.ts`): name, environment and icon
+  (Lucide, emoji or initials, `BotIconPicker.tsx`), then opens the new bot's thread. A failed icon
+  update or pin shows an alert instead of a toast. The strip does not unarchive a bot's thread; do
+  that in the app under Settings → Archive.
 - **Bot icons:** the strip and the thread list's rows draw the Lucide icon, emoji or monogram picked
   in the web client (`BotIcon.tsx`), so bots in the wide layout's list show their icons too. This
   also applies to ordinary projects' threads, on phones as well. Only a project with no picked icon
@@ -185,7 +194,8 @@ When moving to a new upstream tag:
 2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
    `src/features/home/HomeRouteScreen.tsx` (strip and thread filter),
    `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
-   `BotIcon.tsx`), and the brand in
+   `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (the Add bot button above the
+   Android list: one import and one wrapped line), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
    stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.

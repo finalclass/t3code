@@ -411,6 +411,10 @@
       "types": "./src/state/bots.ts",
       "default": "./src/state/bots.ts"
     },
+    "./state/add-bot": {
+      "types": "./src/state/addBot.ts",
+      "default": "./src/state/addBot.ts"
+    },
     "./state/threads": {
       "types": "./src/state/threads.ts",
       "default": "./src/state/threads.ts"

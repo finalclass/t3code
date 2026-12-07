@@ -14,7 +14,9 @@ import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
+import { AddBotButton } from "./AddBotSheet";
 import { BotIcon } from "./BotIcon";
+import { startBot } from "./createBot";
 import { useBots } from "./useBots";
 
 const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -54,7 +56,10 @@ function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_N
   }
 }
 
-/** Bots as one row of icons above the thread list. Nothing renders without bots. */
+/**
+ * Bots as one row of icons above the thread list, ending in "+" to add one. Without a paired
+ * server there is nowhere to add a bot, so nothing renders.
+ */
 export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
   const gt = useGT();
   const bots = useBots();
@@ -65,7 +70,7 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
     const tap = ++lastTap.current;
     return () => tap === lastTap.current;
   };
-  if (bots.length === 0) return null;
+  if (bots.length === 0 && environments.length === 0) return null;
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -90,6 +95,7 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
             onOpen={() => props.onOpen(bot)}
           />
         ))}
+        <AddBotButton variant="icon" />
       </ScrollView>
     </View>
   );
@@ -122,6 +128,8 @@ function BotButton({
       : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
 
   const hides = useRef(0);
+  // A second tap while the setup runs would start the bot's thread twice.
+  const starting = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending server read when the button unmounts or another tab hides it, which does not blur Home
   useLayoutEffect(
     () => () => {
@@ -156,10 +164,16 @@ function BotButton({
         onOpen();
         return;
       case "finish":
-        Dialog.alert(
-          gt("This bot isn't ready"),
-          gt("It has no thread. Open the bot in the web client to finish its setup."),
-        );
+        // As the web client's strip does: write what is missing and start the thread.
+        if (starting.current) return;
+        starting.current = true;
+        const failure = await startBot(project);
+        starting.current = false;
+        if (failure !== null) {
+          Dialog.alert(gt("Couldn't start the bot"), failure);
+          return;
+        }
+        if (isLatestTap() && hides.current === hidesAtTap && navigation.isFocused()) onOpen();
         return;
       case "error":
         Dialog.alert(
