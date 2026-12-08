@@ -46,6 +46,8 @@ function observeInbox(
  */
 export function useThreadListV2(input: {
   readonly threads: LayoutInput["threads"];
+  // Fork: every loaded thread, when `threads` leaves some out of the rows (see FORK.md).
+  readonly loadedThreads?: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
   readonly projectRefs: LayoutInput["projectRefs"];
@@ -155,7 +157,7 @@ export function useThreadListV2(input: {
         selectedThreadKey: input.selectedThreadKey,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
-          threads.filter(
+          (input.loadedThreads ?? threads).filter(
             (thread) =>
               thread.archivedAt === null &&
               scopes.some(
@@ -188,6 +190,7 @@ export function useThreadListV2(input: {
       isListed,
       unloadedCount,
       scopes,
+      input.loadedThreads,
     ],
   );
   useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);

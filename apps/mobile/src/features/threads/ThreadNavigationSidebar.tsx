@@ -285,6 +285,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledShelf,
   } = useThreadListV2({
     threads: launchingThreads,
+    // Fork: bot threads are loaded even where the list leaves them out (see FORK.md).
+    loadedThreads: allThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
@@ -665,6 +667,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       {/* Fork: the phone's bot strip (see FORK.md). */}
       <BotStrip
         sidebar
+        selectedThreadKey={selectedThreadKey}
         onOpen={(bot) =>
           selectDetail({
             name: "Thread",

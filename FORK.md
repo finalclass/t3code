@@ -191,9 +191,13 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   list, the app asks first and then finishes its setup, as the web client's strip does without
   asking. The strip ends in `+`, which opens Add bot; with no bots the strip is the `+` alone. The
   wide (tablet) layout on Android shows the same strip at the top of its list column, as the web
-  client shows it at the top of its sidebar, and leaves bot threads out of that list too. There it
-  drops a tap still being looked up once any thread opens beside it, where the phone waits for
-  Home to lose focus. Its iOS branch has no strip and lists bots as ordinary threads. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
+  client shows it at the top of its sidebar, and leaves bot threads out of that list's rows too;
+  the count of loaded threads behind "Show more" still includes them. The open bot's icon is
+  highlighted like a selected row. A tap that waits for the server, or for the setup it confirms,
+  is dropped there once the user picks another page beside the column (`botTapChoice.ts`): new
+  params for the open thread or a sent draft becoming its thread don't count. On a phone it is
+  dropped when Home loses focus during the read. The iOS wide layout has no strip and lists bots
+  as ordinary threads. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
   model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,
   emoji or initials, `BotIconPicker.tsx`; pasted emoji by `botEmoji.ts`), then opens the new bot's
   thread. The sheet keeps the new project's ID from just before it is sent, so a retry after a lost
@@ -238,7 +242,9 @@ When moving to a new upstream tag:
    `src/features/home/HomeRouteScreen.tsx` (strip and thread filter),
    `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
    `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (three imports, the thread filter on
-   Android and the strip above the Android list), and the brand in
+   Android, `loadedThreads` and the strip above the Android list),
+   `src/features/threads/useThreadListV2.ts` (the optional `loadedThreads` input for the count of
+   unloaded settled threads), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
    stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.

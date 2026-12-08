@@ -1,10 +1,12 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { Bot } from "@t3tools/client-runtime/state/bots";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { useNavigation } from "@react-navigation/native";
+import { type NavigationProp, useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useLayoutEffect, useRef } from "react";
 import { Pressable, ScrollView, View } from "react-native";
+
+import { scopedThreadKey } from "../../lib/scopedEntities";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useQuietThreadShell } from "../../state/entities";
@@ -12,6 +14,7 @@ import { useEnvironments } from "../../state/environments";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
 import { AddBotButton } from "./AddBotSheet";
 import { BotIcon } from "./BotIcon";
+import { choseOtherPage, shownPage } from "./botTapChoice";
 import { confirmFinishBot, lookUpBotThread, startBot } from "./createBot";
 import { useBots } from "./useBots";
 
@@ -55,6 +58,8 @@ export function BotStrip(props: {
   readonly onOpen: (bot: Bot) => void;
   /** Set in the wide layout's list column, which stays on screen while a thread is open. */
   readonly sidebar?: boolean;
+  /** The list row key of the thread open beside the sidebar, so its bot shows as selected. */
+  readonly selectedThreadKey?: string | null;
 }) {
   const gt = useGT();
   const bots = useBots();
@@ -89,6 +94,9 @@ export function BotStrip(props: {
             environmentName={environmentLabelById.get(bot.project.environmentId) ?? null}
             startTap={startTap}
             sidebar={props.sidebar === true}
+            selected={
+              props.selectedThreadKey === scopedThreadKey(bot.project.environmentId, bot.threadId)
+            }
             onOpen={() => props.onOpen(bot)}
           />
         ))}
@@ -104,6 +112,7 @@ function BotButton({
   environmentName,
   startTap,
   sidebar,
+  selected,
   onOpen,
 }: {
   readonly bot: Bot;
@@ -114,6 +123,7 @@ function BotButton({
   /** Returns whether this tap is still the strip's latest. */
   readonly startTap: () => () => boolean;
   readonly sidebar: boolean;
+  readonly selected: boolean;
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
@@ -148,18 +158,20 @@ function BotButton({
     // No live shell: settled below the snapshot's cut, archived, deleted, or setup stopped before
     // the thread. The thread route turns a thread that can't load into a draft in another project.
     const hidesAtTap = hides.current;
-    // Home blurs when the user goes elsewhere. The sidebar never does: a thread opens beside it,
-    // so any change to the navigation state counts as going elsewhere there.
-    const stillHere = () => sidebar || navigation.isFocused();
-    let leftHome = false;
-    const stopListening = navigation.addListener(sidebar ? "state" : "blur", () => {
-      leftHome = true;
-    });
+    const watch = sidebar ? watchPageChoice(navigation) : watchHomeBlur(navigation);
     const action = await lookUpBotThread(bot);
-    stopListening();
-    if (!isLatestTap() || hides.current !== hidesAtTap || leftHome || !stillHere()) {
-      return;
-    }
+    // Home's blur counts only during the read; the sidebar watches until the setup below is done.
+    if (!sidebar) watch.stop();
+    const stillWanted = () => isLatestTap() && hides.current === hidesAtTap && !watch.left();
+    await finishTap(action, stillWanted);
+    watch.stop();
+  };
+
+  const finishTap = async (
+    action: Awaited<ReturnType<typeof lookUpBotThread>>,
+    stillWanted: () => boolean,
+  ) => {
+    if (!stillWanted()) return;
     switch (action) {
       case "open":
         onOpen();
@@ -178,7 +190,7 @@ function BotButton({
           Dialog.alert(gt("Couldn't start the bot"), failure);
           return;
         }
-        if (isLatestTap() && hides.current === hidesAtTap && stillHere()) onOpen();
+        if (stillWanted()) onOpen();
         return;
       case "error":
         Dialog.alert(
@@ -192,7 +204,8 @@ function BotButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={dot ? `${label}, ${m(DOT_LABEL[dot])}` : label}
-      className="h-[44px] w-[44px] items-center justify-center rounded-xl active:bg-subtle"
+      accessibilityState={sidebar ? { selected } : undefined}
+      className={`h-[44px] w-[44px] items-center justify-center rounded-xl ${selected ? "bg-thread-selected" : "active:bg-subtle"}`}
       onPress={() => void openBot()}
     >
       <View>
@@ -205,4 +218,38 @@ function BotButton({
       </View>
     </Pressable>
   );
+}
+
+type Navigation = Pick<
+  NavigationProp<ReactNavigation.RootParamList>,
+  "addListener" | "isFocused"
+> & {
+  readonly getState: () => Parameters<typeof shownPage>[0];
+};
+
+/** Tells whether the user left a pending tap behind; stop it once the tap is decided. */
+interface TapWatch {
+  readonly left: () => boolean;
+  readonly stop: () => void;
+}
+
+/** On a phone, Home loses focus when the user goes elsewhere. */
+function watchHomeBlur(navigation: Navigation): TapWatch {
+  let blurred = false;
+  const stop = navigation.addListener("blur", () => {
+    blurred = true;
+  });
+  return { left: () => blurred || !navigation.isFocused(), stop };
+}
+
+/** The sidebar keeps focus while pages open beside it, so it watches which page is shown. */
+function watchPageChoice(navigation: Navigation): TapWatch {
+  let shown = shownPage(navigation.getState());
+  let choseOther = false;
+  const stop = navigation.addListener("state", (event) => {
+    const next = shownPage(event.data.state);
+    if (choseOtherPage(shown, next)) choseOther = true;
+    shown = next;
+  });
+  return { left: () => choseOther, stop };
 }
