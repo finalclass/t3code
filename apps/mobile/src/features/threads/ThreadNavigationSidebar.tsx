@@ -55,8 +55,10 @@ import {
   resolveHomeProjectFilterScope,
   sortHomeProjectScopes,
 } from "../home/homeThreadList";
-// Fork: the wide layout's way to add a bot (see FORK.md).
-import { AddBotButton } from "../bots/AddBotSheet";
+// Fork: bots as the phone's strip, with their threads out of the list (see FORK.md).
+import { botThreadKeys, withoutBotThreads } from "@t3tools/client-runtime/state/bots";
+import { BotStrip } from "../bots/BotStrip";
+import { useBots } from "../bots/useBots";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "../home/thread-swipe-actions";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useThreadListActions } from "../home/useThreadListActions";
@@ -132,7 +134,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const insets = useSafeAreaInsets();
   const { fabClearance, fabSize } = useAndroidControlSizing();
   const projects = useProjects();
-  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
+  // Fork: Android shows bots in the strip instead (see FORK.md).
+  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const botKeys = botThreadKeys(useBots());
+  const threads = Platform.OS === "android" ? withoutBotThreads(allThreads, botKeys) : allThreads;
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -657,10 +662,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   // Android: the bar floats below the list.
   return (
     <View testID="thread-navigation-sidebar" className="flex-1 bg-header">
-      {/* Fork: add a bot; this layout has no bot strip with its "+" (see FORK.md). */}
-      <View className="flex-row px-3 pb-2">
-        <AddBotButton variant="button" />
-      </View>
+      {/* Fork: the phone's bot strip (see FORK.md). */}
+      <BotStrip
+        sidebar
+        onOpen={(bot) =>
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(bot.project.environmentId),
+              threadId: String(bot.threadId),
+            },
+          })
+        }
+      />
       <View
         className="flex-1"
         style={{

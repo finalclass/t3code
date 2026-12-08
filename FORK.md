@@ -190,8 +190,10 @@ the bot strip above the thread list. It holds no server address: pair it with a 
 - **Bots in the app:** tapping a bot opens its thread. For a bot whose thread the server doesn't
   list, the app asks first and then finishes its setup, as the web client's strip does without
   asking. The strip ends in `+`, which opens Add bot; with no bots the strip is the `+` alone. The
-  wide (tablet) layout has no strip and lists bots as ordinary threads, with an "Add bot" button
-  above the list. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
+  wide (tablet) layout on Android shows the same strip at the top of its list column, as the web
+  client shows it at the top of its sidebar, and leaves bot threads out of that list too. There it
+  drops a tap still being looked up once any thread opens beside it, where the phone waits for
+  Home to lose focus. Its iOS branch has no strip and lists bots as ordinary threads. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
   model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,
   emoji or initials, `BotIconPicker.tsx`; pasted emoji by `botEmoji.ts`), then opens the new bot's
   thread. The sheet keeps the new project's ID from just before it is sent, so a retry after a lost
@@ -208,9 +210,9 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   which Hermes lacks: it joins modifiers, selectors, keycaps, ZWJ sequences and flags itself, then
   accepts the same pictographs, flags and keycaps. A grapheme the web client would join by other
   rules, such as a combining mark after an emoji, is cut there.
-- **Bot icons:** the strip and the thread list's rows draw the Lucide icon, emoji or monogram picked
-  in the web client (`BotIcon.tsx`), so bots in the wide layout's list show their icons too. This
-  also applies to ordinary projects' threads, on phones as well. Only a project with no picked icon
+- **Bot icons:** the strip and the thread list's rows, in both layouts, draw the Lucide icon, emoji
+  or monogram picked in the web client (`BotIcon.tsx`). The rows do this for ordinary projects'
+  threads as well. Only a project with no picked icon
   (no `projectIcon`) shows its favicon, or initials if there is no favicon. Lucide icons come from
   `lucide-react-native`; while they load, and for names it doesn't have, initials are shown. Other
   places, such as project pickers, still show initials for nearly all Lucide icons.
@@ -235,8 +237,8 @@ When moving to a new upstream tag:
 2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
    `src/features/home/HomeRouteScreen.tsx` (strip and thread filter),
    `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
-   `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (the Add bot button above the
-   Android list: one import and one wrapped line), and the brand in
+   `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (three imports, the thread filter on
+   Android and the strip above the Android list), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
    stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.

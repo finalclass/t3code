@@ -51,7 +51,11 @@ function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_N
  * Bots as one row of icons above the thread list, ending in "+" to add one. Without a paired
  * server there is nowhere to add a bot, so nothing renders.
  */
-export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
+export function BotStrip(props: {
+  readonly onOpen: (bot: Bot) => void;
+  /** Set in the wide layout's list column, which stays on screen while a thread is open. */
+  readonly sidebar?: boolean;
+}) {
   const gt = useGT();
   const bots = useBots();
   const { environments } = useEnvironments();
@@ -84,10 +88,11 @@ export function BotStrip(props: { readonly onOpen: (bot: Bot) => void }) {
             }
             environmentName={environmentLabelById.get(bot.project.environmentId) ?? null}
             startTap={startTap}
+            sidebar={props.sidebar === true}
             onOpen={() => props.onOpen(bot)}
           />
         ))}
-        <AddBotButton variant="icon" />
+        <AddBotButton />
       </ScrollView>
     </View>
   );
@@ -98,6 +103,7 @@ function BotButton({
   environmentLabel,
   environmentName,
   startTap,
+  sidebar,
   onOpen,
 }: {
   readonly bot: Bot;
@@ -107,6 +113,7 @@ function BotButton({
   readonly environmentName: string | null;
   /** Returns whether this tap is still the strip's latest. */
   readonly startTap: () => () => boolean;
+  readonly sidebar: boolean;
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
@@ -141,13 +148,16 @@ function BotButton({
     // No live shell: settled below the snapshot's cut, archived, deleted, or setup stopped before
     // the thread. The thread route turns a thread that can't load into a draft in another project.
     const hidesAtTap = hides.current;
+    // Home blurs when the user goes elsewhere. The sidebar never does: a thread opens beside it,
+    // so any change to the navigation state counts as going elsewhere there.
+    const stillHere = () => sidebar || navigation.isFocused();
     let leftHome = false;
-    const stopListening = navigation.addListener("blur", () => {
+    const stopListening = navigation.addListener(sidebar ? "state" : "blur", () => {
       leftHome = true;
     });
     const action = await lookUpBotThread(bot);
     stopListening();
-    if (!isLatestTap() || hides.current !== hidesAtTap || leftHome || !navigation.isFocused()) {
+    if (!isLatestTap() || hides.current !== hidesAtTap || leftHome || !stillHere()) {
       return;
     }
     switch (action) {
@@ -168,7 +178,7 @@ function BotButton({
           Dialog.alert(gt("Couldn't start the bot"), failure);
           return;
         }
-        if (isLatestTap() && hides.current === hidesAtTap && navigation.isFocused()) onOpen();
+        if (isLatestTap() && hides.current === hidesAtTap && stillHere()) onOpen();
         return;
       case "error":
         Dialog.alert(

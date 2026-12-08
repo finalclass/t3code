@@ -8,7 +8,6 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { projectAutoMonogram } from "../../lib/projectIcon";
@@ -346,29 +345,19 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
  * Opens the Add bot sheet: a "+" icon at the end of the bot strip, or a labelled button above the
  * wide layout's thread list.
  */
-export function AddBotButton(props: { readonly variant: "icon" | "button" }) {
+export function AddBotButton() {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   return (
     <>
-      {props.variant === "icon" ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("Add bot")}
-          className="h-[44px] w-[44px] items-center justify-center rounded-xl active:bg-subtle"
-          onPress={() => setOpen(true)}
-        >
-          <SymbolView name="plus" size={22} tintColorClassName="accent-foreground-muted" />
-        </Pressable>
-      ) : (
-        <Button
-          tone="secondary"
-          size="compact"
-          icon="plus"
-          label={gt("Add bot")}
-          onPress={() => setOpen(true)}
-        />
-      )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt("Add bot")}
+        className="h-[44px] w-[44px] items-center justify-center rounded-xl active:bg-subtle"
+        onPress={() => setOpen(true)}
+      >
+        <SymbolView name="plus" size={22} tintColorClassName="accent-foreground-muted" />
+      </Pressable>
       {open ? <AddBotSheet onClose={() => setOpen(false)} /> : null}
     </>
   );
