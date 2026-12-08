@@ -244,6 +244,8 @@ export function HomeRouteScreen() {
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectKey={selectedProjectKey}
           threads={threads}
+          // Fork: counts bot threads as loaded though the rows leave them out (see FORK.md).
+          loadedThreads={allThreads}
           visible={visible}
         />
         <ThreadUndoNotice visible={visible} />

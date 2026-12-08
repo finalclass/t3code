@@ -192,11 +192,13 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   asking. The strip ends in `+`, which opens Add bot; with no bots the strip is the `+` alone. The
   wide (tablet) layout on Android shows the same strip at the top of its list column, as the web
   client shows it at the top of its sidebar, and leaves bot threads out of that list's rows too;
-  the count of loaded threads behind "Show more" still includes them. The open bot's icon is
+  the count of loaded threads behind "Show more" still includes them, as on a phone. The open bot's icon is
   highlighted like a selected row. A tap that waits for the server, or for the setup it confirms,
   is dropped there once the user picks another page beside the column (`botTapChoice.ts`) or
   hides the column: new params for the open thread or a sent draft becoming its thread don't
-  count, another draft does. A dropped tap stops listening at once; a setup it started still ends. On a phone it is
+  count, another draft does. A newer tap, the button unmounting or the column hiding drops the
+  tap and stops its navigation listener at once. Picking another page only marks the tap dropped:
+  its listener stays until the server's answer or the setup ends. A setup it started still ends. On a phone it is
   dropped when Home loses focus during the read. The iOS wide layout has no strip and lists bots
   as ordinary threads. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
   model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,
@@ -240,7 +242,8 @@ When moving to a new upstream tag:
 1. Carry over the new files: `.github/workflows/fork-android-apk.yml`, `apps/mobile/fork/` and
    `apps/mobile/src/features/bots/`.
 2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
-   `src/features/home/HomeRouteScreen.tsx` (strip and thread filter),
+   `src/features/home/HomeRouteScreen.tsx` (strip, thread filter and `loadedThreads`),
+   `src/features/home/HomeScreen.tsx` (the `loadedThreads` prop passed to `useThreadListV2`),
    `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
    `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (three imports, the thread filter on
    Android, `loadedThreads` and the strip above the Android list),
