@@ -668,6 +668,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       <BotStrip
         sidebar
         selectedThreadKey={selectedThreadKey}
+        visible={props.visible}
         onOpen={(bot) =>
           selectDetail({
             name: "Thread",

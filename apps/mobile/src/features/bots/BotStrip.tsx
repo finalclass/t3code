@@ -60,16 +60,33 @@ export function BotStrip(props: {
   readonly sidebar?: boolean;
   /** The list row key of the thread open beside the sidebar, so its bot shows as selected. */
   readonly selectedThreadKey?: string | null;
+  /** Whether the wide layout shows the column, which stays mounted while hidden. */
+  readonly visible?: boolean;
 }) {
   const gt = useGT();
   const bots = useBots();
   const { environments } = useEnvironments();
-  const lastTap = useRef(0);
+  const pending = useRef<PendingTap>({ tap: 0, stop: null });
   // A bot can open only after a read, so the answer to an earlier tap must not win over a later one.
-  const startTap = () => {
-    const tap = ++lastTap.current;
-    return () => tap === lastTap.current;
+  const startTap = (): StripTap => {
+    dropPendingTap(pending.current);
+    const tap = pending.current.tap;
+    const isLatest = () => tap === pending.current.tap;
+    return {
+      isLatest,
+      keepUntilDropped: (stop) => {
+        if (isLatest()) pending.current.stop = stop;
+        else stop();
+      },
+      drop: () => {
+        if (isLatest()) dropPendingTap(pending.current);
+      },
+    };
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending tap when the wide layout hides the column, which keeps the strip mounted
+  useLayoutEffect(() => {
+    if (props.visible === false) dropPendingTap(pending.current);
+  }, [props.visible]);
   if (bots.length === 0 && environments.length === 0) return null;
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
@@ -120,8 +137,7 @@ function BotButton({
   readonly environmentLabel: string | null;
   /** The bot's environment, named in the confirm before finishing its setup. */
   readonly environmentName: string | null;
-  /** Returns whether this tap is still the strip's latest. */
-  readonly startTap: () => () => boolean;
+  readonly startTap: () => StripTap;
   readonly sidebar: boolean;
   readonly selected: boolean;
   readonly onOpen: () => void;
@@ -139,18 +155,21 @@ function BotButton({
       : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
 
   const hides = useRef(0);
+  const lastTap = useRef<StripTap | null>(null);
   // A second tap while the setup runs would start the bot's thread twice.
   const starting = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending server read when the button unmounts or another tab hides it, which does not blur Home
   useLayoutEffect(
     () => () => {
       hides.current += 1;
+      lastTap.current?.drop();
     },
     [],
   );
 
   const openBot = async () => {
-    const isLatestTap = startTap();
+    const tap = startTap();
+    lastTap.current = tap;
     if (thread !== null) {
       onOpen();
       return;
@@ -159,12 +178,16 @@ function BotButton({
     // the thread. The thread route turns a thread that can't load into a draft in another project.
     const hidesAtTap = hides.current;
     const watch = sidebar ? watchPageChoice(navigation) : watchHomeBlur(navigation);
-    const action = await lookUpBotThread(bot);
-    // Home's blur counts only during the read; the sidebar watches until the setup below is done.
-    if (!sidebar) watch.stop();
-    const stillWanted = () => isLatestTap() && hides.current === hidesAtTap && !watch.left();
-    await finishTap(action, stillWanted);
-    watch.stop();
+    tap.keepUntilDropped(watch.stop);
+    const stillWanted = () => tap.isLatest() && hides.current === hidesAtTap && !watch.left();
+    // A dropped tap still lets a started setup finish; it only no longer opens the bot.
+    await lookUpBotThread(bot)
+      .then((action) => {
+        // Home's blur counts only during the read; the sidebar watches until the setup is done.
+        if (!sidebar) watch.stop();
+        return finishTap(action, stillWanted);
+      })
+      .finally(watch.stop);
   };
 
   const finishTap = async (
@@ -220,6 +243,35 @@ function BotButton({
   );
 }
 
+/** The strip's latest tap and the listener it keeps until it is decided or dropped. */
+interface PendingTap {
+  tap: number;
+  stop: (() => void) | null;
+}
+
+function dropPendingTap(pending: PendingTap) {
+  pending.tap += 1;
+  pending.stop?.();
+  pending.stop = null;
+}
+
+/** One tap on the strip; a newer tap, the column hiding or the button unmounting drops it. */
+interface StripTap {
+  readonly isLatest: () => boolean;
+  /** Calls `stop` once the tap is dropped, or now if it already was. */
+  readonly keepUntilDropped: (stop: () => void) => void;
+  readonly drop: () => void;
+}
+
+function once(stop: () => void) {
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    stop();
+  };
+}
+
 type Navigation = Pick<
   NavigationProp<ReactNavigation.RootParamList>,
   "addListener" | "isFocused"
@@ -236,9 +288,11 @@ interface TapWatch {
 /** On a phone, Home loses focus when the user goes elsewhere. */
 function watchHomeBlur(navigation: Navigation): TapWatch {
   let blurred = false;
-  const stop = navigation.addListener("blur", () => {
-    blurred = true;
-  });
+  const stop = once(
+    navigation.addListener("blur", () => {
+      blurred = true;
+    }),
+  );
   return { left: () => blurred || !navigation.isFocused(), stop };
 }
 
@@ -246,10 +300,12 @@ function watchHomeBlur(navigation: Navigation): TapWatch {
 function watchPageChoice(navigation: Navigation): TapWatch {
   let shown = shownPage(navigation.getState());
   let choseOther = false;
-  const stop = navigation.addListener("state", (event) => {
-    const next = shownPage(event.data.state);
-    if (choseOtherPage(shown, next)) choseOther = true;
-    shown = next;
-  });
+  const stop = once(
+    navigation.addListener("state", (event) => {
+      const next = shownPage(event.data.state);
+      if (choseOtherPage(shown, next)) choseOther = true;
+      shown = next;
+    }),
+  );
   return { left: () => choseOther, stop };
 }

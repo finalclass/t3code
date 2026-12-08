@@ -194,8 +194,9 @@ the bot strip above the thread list. It holds no server address: pair it with a 
   client shows it at the top of its sidebar, and leaves bot threads out of that list's rows too;
   the count of loaded threads behind "Show more" still includes them. The open bot's icon is
   highlighted like a selected row. A tap that waits for the server, or for the setup it confirms,
-  is dropped there once the user picks another page beside the column (`botTapChoice.ts`): new
-  params for the open thread or a sent draft becoming its thread don't count. On a phone it is
+  is dropped there once the user picks another page beside the column (`botTapChoice.ts`) or
+  hides the column: new params for the open thread or a sent draft becoming its thread don't
+  count, another draft does. A dropped tap stops listening at once; a setup it started still ends. On a phone it is
   dropped when Home loses focus during the read. The iOS wide layout has no strip and lists bots
   as ordinary threads. Add bot (`AddBotSheet.tsx`, `createBot.ts`) runs the same steps, template and
   model choice (`botModel.ts`) as the web client (`addBot.ts`): name, environment and icon (Lucide,

@@ -37,6 +37,26 @@ describe("choseOtherPage", () => {
     { name: "a thread opened from Home", before: { name: "Home" }, after: thread("t1") },
     { name: "a new draft", before: thread("t1"), after: draft },
     {
+      name: "a new draft under the last draft's route",
+      before: draft,
+      after: { ...draft, params: { draft: { requestId: "r2" } } },
+    },
+    {
+      name: "a new draft merged into the last draft's route",
+      before: draft,
+      after: { ...draft, params: { draft: { requestId: "r2" }, environmentId: "env-1" } },
+    },
+    {
+      name: "a thread without a cleared draft under the last draft's route",
+      before: draft,
+      after: thread("t9"),
+    },
+    {
+      name: "a sent draft's thread under another route",
+      before: draft,
+      after: { ...draft, key: "other", params: submittedThreadParams("env-1", "t9") },
+    },
+    {
       name: "a thread picked from the list while a draft is open",
       before: draft,
       after: thread("t2"),

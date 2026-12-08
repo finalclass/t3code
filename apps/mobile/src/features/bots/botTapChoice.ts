@@ -23,17 +23,26 @@ function pageIdentity(page: RouteLike | undefined): string {
     : JSON.stringify(["Thread", params.environmentId, params.threadId]);
 }
 
+/** A sent draft's route after `submittedThreadParams` merged in: a thread, `draft` set to undefined. */
+function isSubmittedDraft(page: RouteLike | undefined) {
+  const params = (page?.params ?? {}) as Readonly<Record<string, unknown>>;
+  return (
+    page?.name === "Thread" &&
+    "draft" in params &&
+    params.draft === undefined &&
+    typeof params.environmentId === "string" &&
+    typeof params.threadId === "string"
+  );
+}
+
 /**
  * Whether going from `before` to `after` means the user picked another page, which a pending bot
  * tap must not override. New params for the same thread don't count, and neither does a sent
- * draft turning into its thread in place (`submittedThreadParams` leaves its `draft` key behind).
+ * draft turning into its thread on the same route. Another draft always counts.
  */
 export function choseOtherPage(before: RouteLike | undefined, after: RouteLike | undefined) {
   if (pageIdentity(before) === pageIdentity(after)) return false;
   const draftBecameItsThread =
-    isDraftThreadRoute(before) &&
-    after !== undefined &&
-    before?.key === after.key &&
-    "draft" in (after.params ?? {});
+    isDraftThreadRoute(before) && before?.key === after?.key && isSubmittedDraft(after);
   return !draftBecameItsThread;
 }
