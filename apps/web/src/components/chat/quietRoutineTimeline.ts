@@ -1,16 +1,17 @@
 // Fork: a bot's quiet routine runs that found nothing fold into one row of the open thread; see
 // FORK.md. Neighbouring runs share the row; it expands like a turn fold, through `expandedRunIds`.
-import type { RunId } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import type { RunId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,
-  quietRoutineEmptyRunIds,
 } from "@t3tools/client-runtime/state/quiet-routine";
+import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
-import { useState } from "react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import type { TimelineEntry } from "../../session-logic";
+import { quietRoutine } from "../../state/threads";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 interface QuietRoutineRowsInput {
@@ -74,29 +75,13 @@ export function deriveQuietRoutineTimelineRows<Input extends QuietRoutineRowsInp
   );
 }
 
-type QuietRoutineProjection = Parameters<typeof quietRoutineEmptyRunIds>[0];
+const NO_RUN_IDS_ATOM = Atom.make(NO_RUN_IDS).pipe(Atom.withLabel("quiet-routine-empty-runs:none"));
 
-/** The projection's empty quiet runs, as `previous` when the set is the same, so rows derive again only on change. */
-export function stableQuietRoutineRunIds(
-  projection: QuietRoutineProjection | null,
-  previous: ReadonlySet<RunId>,
-): ReadonlySet<RunId> {
-  const ids = projection === null ? NO_RUN_IDS : quietRoutineEmptyRunIds(projection);
-  if (ids.size !== previous.size) return ids.size === 0 ? NO_RUN_IDS : ids;
-  for (const id of ids) if (!previous.has(id)) return ids;
-  return previous;
-}
-
-/** The open thread's quiet runs that found nothing, by the same classifier as the dot and alerts. */
-export function useQuietRoutineRunIds(
-  projection: QuietRoutineProjection | null,
-): ReadonlySet<RunId> {
-  const [state, setState] = useState<{
-    readonly source: QuietRoutineProjection | null | undefined;
-    readonly value: ReadonlySet<RunId>;
-  }>({ source: undefined, value: NO_RUN_IDS });
-  if (state.source === projection) return state.value;
-  const value = stableQuietRoutineRunIds(projection, state.value);
-  setState({ source: projection, value });
-  return value;
+/**
+ * The open thread's quiet runs that found nothing, by the same classifier as the dot and alerts.
+ * Read from the full thread state, which holds the final text of entries loaded with older
+ * history; the thread structure leaves that text out.
+ */
+export function useQuietRoutineRunIds(ref: ScopedThreadRef | null): ReadonlySet<RunId> {
+  return useAtomValue(ref === null ? NO_RUN_IDS_ATOM : quietRoutine.quietRunIdsAtom(ref));
 }

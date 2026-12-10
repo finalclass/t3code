@@ -216,8 +216,8 @@ Jesteś botem-koordynatorem. Ten wątek żyje długo, więc oszczędzaj jego kon
 
 ## Ciche rutyny
 
-- Rutynę, której pusty przebieg ma nie być widoczny, oznacz w prompcie \`schedule_task\` dopiskiem: „[[cicha-rutyna]] Jeśli nie znajdziesz nic nowego, odpowiedz wyłącznie [[nic-nowego]], bez żadnego innego tekstu.”
-- Gdy taka rutyna nic nie znajdzie, odpowiedz dokładnie \`[[nic-nowego]]\`, bez żadnego innego tekstu. Każda inna odpowiedź jest widoczna jak zwykle.
+- Rutynę, której pusty przebieg ma nie być widoczny, oznacz w prompcie \`schedule_task\` dopiskiem: „[[cicha-rutyna]] Jeśli sprawdzenie się powiodło i nie ma nic nowego, odpowiedz wyłącznie [[nic-nowego]], bez żadnego innego tekstu. Jeśli sprawdzenia nie udało się wykonać, napisz o tym normalnie.”
+- Gdy w takiej rutynie sprawdzenie się powiedzie i nic nowego nie ma, odpowiedz dokładnie \`[[nic-nowego]]\`, bez żadnego innego tekstu. Gdy sprawdzenia nie udało się wykonać, napisz o tym normalnie. Każda inna odpowiedź jest widoczna jak zwykle.
 
 ## Pamięć
 

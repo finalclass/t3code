@@ -1,7 +1,6 @@
 // Fork: quiet routine folds in the open thread; see FORK.md.
 import { isQuietRoutineEmptyReply } from "@t3tools/client-runtime/state/quiet-routine";
 import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
@@ -10,7 +9,6 @@ import {
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
-import { stableQuietRoutineRunIds } from "./quietRoutineTimeline";
 
 const TAG = "[[cicha-rutyna]]";
 const EMPTY = "[[nic-nowego]]";
@@ -194,51 +192,5 @@ describe("quiet routine folds", () => {
       "message:user:3",
       "message:reply:3",
     ]);
-  });
-
-  it("takes the runs from the classifier and keeps the set while it stays the same", () => {
-    const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 10, 8, minute));
-    const runOf = (n: number, status: string) => ({
-      id: RunId.make(`run:${n}`),
-      ordinal: n,
-      userMessageId: MessageId.make(`prompt:${n}`),
-      rootNodeId: `node:${n}`,
-      status,
-      requestedAt: at(n),
-    });
-    const itemOf = (id: string, n: number, fields: Record<string, unknown>) => ({
-      id,
-      runId: RunId.make(`run:${n}`),
-      nodeId: null,
-      status: "completed",
-      ...fields,
-    });
-    const prompt = (n: number) =>
-      itemOf(`prompt:${n}`, n, {
-        type: "user_message",
-        messageId: MessageId.make(`prompt:${n}`),
-        text: `Sprawdź pocztę. ${TAG}`,
-        scheduledTaskId: ScheduledTaskId.make("task:mail"),
-      });
-    const answer = (n: number) =>
-      itemOf(`reply:${n}`, n, {
-        type: "assistant_message",
-        messageId: MessageId.make(`reply:${n}`),
-        text: EMPTY,
-        streaming: false,
-      });
-    const projection = (extra: ReadonlyArray<Record<string, unknown>>) =>
-      ({
-        runs: [runOf(1, "completed"), runOf(2, "completed")],
-        attempts: [],
-        nodes: [],
-        messages: [],
-        turnItems: [prompt(1), answer(1), prompt(2), answer(2), ...extra],
-      }) as unknown as Parameters<typeof stableQuietRoutineRunIds>[0];
-    const notice = itemOf("notice", 2, { type: "system_notice", message: "Uwaga" });
-    const first = stableQuietRoutineRunIds(projection([notice]), new Set());
-    expect([...first]).toEqual([RunId.make("run:1")]);
-    expect(stableQuietRoutineRunIds(projection([notice]), first)).toBe(first);
-    expect(stableQuietRoutineRunIds(null, first).size).toBe(0);
   });
 });

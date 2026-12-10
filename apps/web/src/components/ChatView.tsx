@@ -550,7 +550,7 @@ export default function ChatView(props: ChatViewProps) {
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const serverProjection = serverThreadProjection?.projection ?? null;
   // Fork: the runs that fold, by the classifier behind the dot and alerts (FORK.md).
-  const quietRoutineRunIds = useQuietRoutineRunIds(serverProjection);
+  const quietRoutineRunIds = useQuietRoutineRunIds(routeThreadDetailRef);
   // Only the shell-less fallback needs these; with a shell, the shell carries them.
   const fallbackDetailRef = serverThreadShell === null ? routeThreadDetailRef : null;
   const fallbackUpdatedAt = useThreadUpdatedAt(fallbackDetailRef);

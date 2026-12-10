@@ -231,6 +231,10 @@ describe("the contract", () => {
   it("states the tag and the marker in one sentence", () => {
     expect(QUIET_ROUTINE_PROMPT_SENTENCE).toContain(QUIET_ROUTINE_TAG);
     expect(QUIET_ROUTINE_PROMPT_SENTENCE).toContain(QUIET_ROUTINE_EMPTY_REPLY);
+    // A check that could not run is reported, never hidden behind the marker.
+    expect(QUIET_ROUTINE_PROMPT_SENTENCE).toContain(
+      "Jeśli sprawdzenia nie udało się wykonać, napisz o tym normalnie.",
+    );
   });
 
   it("takes only a scheduled task's prompt carrying the tag as quiet", () => {
@@ -519,6 +523,83 @@ describe("classifyQuietRoutineRun", () => {
         "visible",
       );
       expect(withItems([tool("image", { viewedImagePath: "/tmp/a.png" })])).toBe("visible");
+    });
+
+    // C2-1: a kind on the list still shows the run when its state asks something of the user.
+    it("shows work waiting on the user, declined, stopped or left going after the run", () => {
+      for (const status of ["waiting", "cancelled", "interrupted", "idle"] as const) {
+        expect(withItems([tool("tool", { status })]), status).toBe("visible");
+        expect(withItems([item("cmd", run1, { type: "command_execution", status })]), status).toBe(
+          "visible",
+        );
+      }
+      for (const status of ["pending", "running"] as const) {
+        expect(withItems([tool("tool", { status })]), status).toBe("visible");
+        expect(withItems([item("agent", run1, { type: "subagent", status })]), status).toBe(
+          "visible",
+        );
+      }
+      // Declined or blocked by permissions, whatever state the provider gave it.
+      for (const status of ["failed", "completed", "cancelled"] as const) {
+        expect(
+          withItems([tool("tool", { status, toolNonExecutionKind: "user-rejected" })]),
+          status,
+        ).toBe("visible");
+      }
+    });
+
+    it("folds a failed call the agent went on from and a subagent that finished", () => {
+      expect(
+        withItems([
+          item("cmd", run1, { type: "command_execution", command: "false", status: "failed" }),
+          tool("tool", { status: "failed" }),
+          item("agent", run1, { type: "subagent", status: "completed" }),
+        ]),
+      ).toBe("quiet-empty");
+    });
+
+    it("waits out work still going while the run runs", () => {
+      expect(
+        classifyQuietRoutineRun(
+          projection({
+            runs: [run(1, "running")],
+            messages: [quietPrompt(1)],
+            items: [item("agent", run1, { type: "subagent", status: "running" })],
+          }),
+          run1,
+        ),
+      ).toBe("quiet-active");
+      expect(
+        classifyQuietRoutineRun(
+          projection({
+            runs: [run(1, "running")],
+            messages: [quietPrompt(1)],
+            items: [tool("ask", { status: "waiting" })],
+          }),
+          run1,
+        ),
+      ).toBe("visible");
+    });
+
+    it("shows a run where anything carries an attachment", () => {
+      const runs = [run(1, "completed")];
+      const file = [{ type: "image", id: "a", name: "a.png", mimeType: "image/png", sizeBytes: 1 }];
+      const marker = reply(1, QUIET_ROUTINE_EMPTY_REPLY);
+      const markerItem = itemOf(marker, runs);
+      const classify = (turnItems: ReadonlyArray<OrchestrationV2TurnItem>, withFile = false) =>
+        classifyQuietRoutineRun(
+          projection({
+            runs,
+            messages: [quietPrompt(1), withFile ? { ...marker, attachments: file } : marker],
+            turnItems,
+          }),
+          run1,
+        );
+      const prompt = itemOf(quietPrompt(1), runs);
+      expect(classify([prompt, markerItem])).toBe("quiet-empty");
+      expect(classify([prompt, { ...markerItem, attachments: file } as never])).toBe("visible");
+      expect(classify([prompt, markerItem], true)).toBe("visible");
+      expect(classify([{ ...prompt, attachments: file } as never, markerItem])).toBe("visible");
     });
 
     it("reads an omitted reply from its message, and waits when the message is not there", () => {
@@ -882,6 +963,17 @@ describe("stepQuietRoutine", () => {
     ).toBe("visible");
   });
 
+  // C1-3: a steer the shell shows before the projection holds it is never remembered as quiet.
+  it("shows a run the user wrote into before it was first told", () => {
+    const steered = { ...start, userMessageAt: iso(5) } as const;
+    const step = stepQuietRoutine({ memo: null, need: steered, snapshot: quietRunning, now: 0 });
+    expect(step).toMatchObject({ read: false, view: { kind: "visible" } });
+    expect(
+      stepQuietRoutine({ memo: step.memo, need: steered, snapshot: quietRunning, now: 10 }).view
+        .kind,
+    ).toBe("visible");
+  });
+
   // C1-5: with history cut off, the run hides behind the last run the shell showed, or not at all.
   describe("with the projection's history cut off", () => {
     const cutOff = {
@@ -892,6 +984,14 @@ describe("stepQuietRoutine", () => {
       }),
     } as const;
     const earlier = { ...latestRun("completed", iso(3)), runId: RunId.make("run-1") };
+    // Run 1 is held, but its entries are paged out.
+    const pagedOut = {
+      kind: "ready",
+      projection: projection({
+        runs: [run(1, "completed"), run(2, "running")],
+        messages: [quietPrompt(2)],
+      }),
+    } as const;
 
     it("hides the run behind the last run the shell showed", () => {
       const shown = stepQuietRoutine({
@@ -904,7 +1004,7 @@ describe("stepQuietRoutine", () => {
       const started = stepQuietRoutine({
         memo: shown.memo,
         need: start,
-        snapshot: cutOff,
+        snapshot: pagedOut,
         now: 10,
       });
       expect(started.view).toEqual({
@@ -914,6 +1014,76 @@ describe("stepQuietRoutine", () => {
         previousKnown: true,
         previousVisibleRun: earlier,
       });
+    });
+
+    // C1-5: a run that went by unseen (the connection was down) breaks the chain.
+    it("does not hide the run behind a remembered run when one went by unseen", () => {
+      const shown = stepQuietRoutine({
+        memo: null,
+        need: { kind: "visible", runId: earlier.runId, run: earlier },
+        snapshot: null,
+        now: 0,
+      });
+      const missed = {
+        ...start,
+        runId: RunId.make("run-3"),
+        run: { ...shellRun, runId: RunId.make("run-3") },
+      } as const;
+      const gap = {
+        kind: "ready",
+        projection: projection({
+          runs: [run(2, "completed"), run(3, "running")],
+          messages: [quietPrompt(3)],
+        }),
+      } as const;
+      const started = stepQuietRoutine({ memo: shown.memo, need: missed, snapshot: gap, now: 10 });
+      expect(started.view).toMatchObject({ kind: "quiet", previousKnown: false });
+      expect(started.memo.lastVisibleRun).toBeNull();
+      // The prior run not held at all cannot be vouched for either.
+      expect(
+        stepQuietRoutine({ memo: shown.memo, need: start, snapshot: cutOff, now: 10 }).view,
+      ).toMatchObject({ kind: "quiet", previousKnown: false });
+    });
+
+    // C1-5: thirteen empty routines seen one after another still hide behind the visible turn.
+    it("keeps hiding quiet runs seen one after another behind the visible run", () => {
+      let memo = stepQuietRoutine({
+        memo: null,
+        need: { kind: "visible", runId: earlier.runId, run: earlier },
+        snapshot: null,
+        now: 0,
+      }).memo;
+      for (let ordinal = 2; ordinal <= 14; ordinal += 1) {
+        const runId = RunId.make(`run-${ordinal}`);
+        const shown = { ...shellRun, runId };
+        const need = { ...start, runId, run: shown } as const;
+        // A window holding only this run and the one before it.
+        const window = (status: "running" | "completed") => ({
+          kind: "ready" as const,
+          projection: projection({
+            runs: [run(ordinal - 1, "completed"), run(ordinal, status)],
+            messages: [
+              quietPrompt(ordinal),
+              ...(status === "completed" ? [reply(ordinal, QUIET_ROUTINE_EMPTY_REPLY)] : []),
+            ],
+          }),
+        });
+        const started = stepQuietRoutine({ memo, need, snapshot: window("running"), now: 0 });
+        expect(started.view).toMatchObject({ previousKnown: true, previousVisibleRun: earlier });
+        const ended = stepQuietRoutine({
+          memo: started.memo,
+          need: { ...need, phase: "end", run: { ...shown, status: "completed" } },
+          snapshot: window("completed"),
+          now: 0,
+        });
+        expect(ended.view).toMatchObject({
+          kind: "quiet",
+          settled: true,
+          previousKnown: true,
+          previousVisibleRun: earlier,
+        });
+        memo = ended.memo;
+      }
     });
 
     it("shows the run when nothing was remembered", () => {
@@ -1160,6 +1330,32 @@ describe("createQuietRoutineAtoms", () => {
     );
     expect(seen.at(-1)).toBe(first);
     unsubscribe();
+  });
+
+  // C3-1: older history loads entries with their text but without their messages.
+  it("lists a run loaded with older history, which a thread structure could not tell", () => {
+    const runs = [run(1, "completed")];
+    const loaded = [
+      itemOf(quietPrompt(1), runs),
+      itemOf(reply(1, QUIET_ROUTINE_EMPTY_REPLY), runs),
+    ];
+    const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(
+      readyState(projection({ runs, messages: [], turnItems: loaded })),
+    );
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => Atom.make<EnvironmentThreadShell | null>(null),
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    expect([...registry.get(atoms.quietRunIdsAtom(ref))]).toEqual([RunId.make("run-1")]);
+    // The thread structure drops a reply's text, and the message is not there to read it from.
+    const { text: _text, ...bare } = loaded[1] as { readonly text: string };
+    expect(
+      classifyQuietRoutineRun(
+        projection({ runs, messages: [], turnItems: [loaded[0]!, bare as never] }),
+        RunId.make("run-1"),
+      ),
+    ).toBe("unknown");
   });
 
   it("never reads a thread that is not a bot's own", () => {
