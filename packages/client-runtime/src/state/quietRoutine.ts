@@ -256,9 +256,11 @@ interface RunIndex {
   readonly projection: RunProjection;
   readonly items: ReadonlyMap<string, ReadonlyArray<TurnItem>>;
   readonly roots: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly nodes: ReadonlyMap<string, RunProjection["nodes"][number]>;
-  readonly messages: ReadonlyMap<string, RunProjection["messages"][number]>;
+  readonly nodes: Lookup<RunProjection["nodes"][number]>;
+  readonly messages: Lookup<RunProjection["messages"][number]>;
 }
+
+type Lookup<V> = { readonly get: (key: string) => V | undefined };
 
 function indexRuns(projection: RunProjection): RunIndex {
   const items = new Map<string, TurnItem[]>();
@@ -279,8 +281,12 @@ function indexRuns(projection: RunProjection): RunIndex {
     projection,
     items,
     roots,
-    nodes: new Map(projection.nodes.map((node) => [node.id, node])),
-    messages: new Map(projection.messages.map((message) => [message.id, message])),
+    nodes: new Map<string, RunProjection["nodes"][number]>(
+      projection.nodes.map((node) => [node.id, node]),
+    ),
+    messages: new Map<string, RunProjection["messages"][number]>(
+      projection.messages.map((message) => [message.id, message]),
+    ),
   };
 }
 
@@ -422,6 +428,70 @@ export function classifyQuietRoutineRun(
   return run === undefined ? "unknown" : classifyRun(indexRuns(projection), run);
 }
 
+/**
+ * A completed run's verdict with what telling it read: its entries, its roots, and each node and
+ * message looked up by id. The projection replaces only what changes, so while all of these are
+ * the same objects the verdict stands, and a stream's updates do not tell finished runs again.
+ */
+interface TellingRead {
+  readonly items: ReadonlyArray<TurnItem>;
+  readonly roots: ReadonlySet<string> | undefined;
+  readonly lookups: ReadonlyArray<readonly ["node" | "message", string, unknown]>;
+  readonly verdict: QuietRoutineRunVerdict;
+}
+
+const toldRuns = new WeakMap<OrchestrationV2Run, TellingRead>();
+
+function sameItems(left: ReadonlyArray<TurnItem>, right: ReadonlyArray<TurnItem>): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) if (left[i] !== right[i]) return false;
+  return true;
+}
+
+function sameRoots(left: ReadonlySet<string> | undefined, right: ReadonlySet<string> | undefined) {
+  if (left === undefined || right === undefined) return left === right;
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
+
+function classifyRunCached(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunVerdict {
+  const items = index.items.get(run.id) ?? [];
+  const roots = index.roots.get(run.id);
+  const told = toldRuns.get(run);
+  if (
+    told !== undefined &&
+    sameItems(told.items, items) &&
+    sameRoots(told.roots, roots) &&
+    told.lookups.every(([kind, id, value]) =>
+      kind === "node" ? index.nodes.get(id) === value : index.messages.get(id) === value,
+    )
+  ) {
+    return told.verdict;
+  }
+  const lookups: Array<readonly ["node" | "message", string, unknown]> = [];
+  const recording: RunIndex = {
+    ...index,
+    nodes: {
+      get: (id) => {
+        const node = index.nodes.get(id);
+        lookups.push(["node", id, node]);
+        return node;
+      },
+    },
+    messages: {
+      get: (id) => {
+        const message = index.messages.get(id);
+        lookups.push(["message", id, message]);
+        return message;
+      },
+    },
+  };
+  const verdict = classifyRun(recording, run);
+  toldRuns.set(run, { items, roots, lookups, verdict });
+  return verdict;
+}
+
 /** The runs an open thread folds away: completed quiet runs that found nothing. */
 function quietRoutineEmptyRunIds(projection: RunProjection): ReadonlySet<RunId> {
   const runIds = new Set<RunId>();
@@ -429,7 +499,7 @@ function quietRoutineEmptyRunIds(projection: RunProjection): ReadonlySet<RunId> 
   for (const run of projection.runs) {
     if (run.status !== "completed") continue;
     index ??= indexRuns(projection);
-    if (classifyRun(index, run) === "quiet-empty") runIds.add(run.id);
+    if (classifyRunCached(index, run) === "quiet-empty") runIds.add(run.id);
   }
   return runIds;
 }
@@ -596,8 +666,11 @@ export interface QuietRoutineMemo {
    * run since it was seen; null once a run is not told behind it.
    */
   readonly lastVisibleRun: ThreadRunSummary | null;
-  /** The shell's latest run as last seen, and the one seen before this memo's run. */
-  readonly lastSeenRunId: RunId | null;
+  /**
+   * The latest run whose end this client told (shown after it ended, or told quiet at its end), and
+   * that run as of when this memo's run was first seen. Seeing only a run's start is not enough.
+   */
+  readonly lastEndedRunId: RunId | null;
   readonly priorRunId: RunId | null;
   /** The phase being read and when reading it gives up, as `${runId}:${phase}`. */
   readonly reading: { readonly key: string; readonly deadline: number } | null;
@@ -609,7 +682,7 @@ const EMPTY_MEMO: QuietRoutineMemo = {
   end: null,
   previous: null,
   lastVisibleRun: null,
-  lastSeenRunId: null,
+  lastEndedRunId: null,
   priorRunId: null,
   reading: null,
 };
@@ -643,7 +716,7 @@ function viewOf(memo: QuietRoutineMemo, runId: RunId, phase: "start" | "end"): Q
 
 /**
  * Keeps `lastVisibleRun` on what the shell shows: the visible run, or a quiet run's stand-in, and
- * drops it when a quiet run could not be told behind it. Keeps the latest run seen.
+ * drops it when a quiet run could not be told behind it. Keeps the latest run whose end was told.
  */
 function remember(step: QuietRoutineStep, need: QuietRoutineNeed): QuietRoutineStep {
   const { memo, view } = step;
@@ -655,10 +728,16 @@ function remember(step: QuietRoutineStep, need: QuietRoutineNeed): QuietRoutineS
   } else if (need.run !== null && lastVisibleRun?.runId === need.run.runId) {
     lastVisibleRun = need.run;
   }
-  const lastSeenRunId = need.run === null ? memo.lastSeenRunId : need.run.runId;
-  return lastVisibleRun === memo.lastVisibleRun && lastSeenRunId === memo.lastSeenRunId
+  const endTold =
+    need.run !== null &&
+    need.runId === need.run.runId &&
+    (view.kind === "visible"
+      ? !ACTIVE_RUN_STATUSES.has(need.run.status)
+      : view.kind === "quiet" && need.kind === "resolve" && need.phase === "end" && view.settled);
+  const lastEndedRunId = endTold ? need.run.runId : memo.lastEndedRunId;
+  return lastVisibleRun === memo.lastVisibleRun && lastEndedRunId === memo.lastEndedRunId
     ? step
-    : { ...step, memo: { ...memo, lastVisibleRun, lastSeenRunId } };
+    : { ...step, memo: { ...memo, lastVisibleRun, lastEndedRunId } };
 }
 
 /**
@@ -700,8 +779,8 @@ function tell(input: {
           ...EMPTY_MEMO,
           runId: need.runId,
           lastVisibleRun: input.memo?.lastVisibleRun ?? null,
-          lastSeenRunId: input.memo?.lastSeenRunId ?? null,
-          priorRunId: input.memo?.lastSeenRunId ?? null,
+          lastEndedRunId: input.memo?.lastEndedRunId ?? null,
+          priorRunId: input.memo?.lastEndedRunId ?? null,
         };
   const told = (verdict: "visible" | "quiet") =>
     need.phase === "start" ? { start: verdict } : { end: verdict };
@@ -779,8 +858,9 @@ function wroteAfterRequest(latest: string | null, run: ThreadRunSummary | null):
 }
 
 /**
- * Whether the run just before `runId` is the one the shell showed last before it, so no run went
- * by unseen since `lastVisibleRun` was remembered (as one can while the connection is down).
+ * Whether the run just before `runId` is the last run whose end this client told, so no run, nor
+ * any run's end, went by unseen since `lastVisibleRun` was remembered (as while the connection is
+ * down).
  */
 function seenWithoutGap(
   projection: RunProjection,

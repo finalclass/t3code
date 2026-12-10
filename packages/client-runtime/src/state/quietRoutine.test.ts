@@ -1045,6 +1045,54 @@ describe("stepQuietRoutine", () => {
       ).toMatchObject({ kind: "quiet", previousKnown: false });
     });
 
+    // C1-5: seeing a run start quiet is not seeing how it ended.
+    it("does not hide the next run behind a remembered run when only the start before it was seen", () => {
+      // A is seen to its end.
+      const shownA = stepQuietRoutine({
+        memo: null,
+        need: { kind: "visible", runId: earlier.runId, run: earlier },
+        snapshot: null,
+        now: 0,
+      });
+      // B is seen to start quiet; then the connection drops and B ends with words, unseen.
+      const startedB = stepQuietRoutine({
+        memo: shownA.memo,
+        need: start,
+        snapshot: pagedOut,
+        now: 10,
+      });
+      expect(startedB.view).toMatchObject({ kind: "quiet", previousKnown: true });
+      // Back online, C is an empty routine; B's entries are paged out.
+      const runC = { ...shellRun, runId: RunId.make("run-3") };
+      const startC = { ...start, runId: runC.runId, run: runC } as const;
+      const windowC = (status: "running" | "completed") =>
+        ({
+          kind: "ready",
+          projection: projection({
+            runs: [run(2, "completed"), run(3, status)],
+            messages: [
+              quietPrompt(3),
+              ...(status === "completed" ? [reply(3, QUIET_ROUTINE_EMPTY_REPLY)] : []),
+            ],
+          }),
+        }) as const;
+      const startedC = stepQuietRoutine({
+        memo: startedB.memo,
+        need: startC,
+        snapshot: windowC("running"),
+        now: 20,
+      });
+      expect(startedC.view).toMatchObject({ kind: "quiet", previousKnown: false });
+      const endedC = stepQuietRoutine({
+        memo: startedC.memo,
+        need: { ...startC, phase: "end", run: { ...runC, status: "completed" } },
+        snapshot: windowC("completed"),
+        now: 30,
+      });
+      // The shell shows as it is, so B's unseen finish keeps its dot.
+      expect(endedC.view).toMatchObject({ kind: "quiet", settled: true, previousKnown: false });
+    });
+
     // C1-5: thirteen empty routines seen one after another still hide behind the visible turn.
     it("keeps hiding quiet runs seen one after another behind the visible run", () => {
       let memo = stepQuietRoutine({
@@ -1329,6 +1377,95 @@ describe("createQuietRoutineAtoms", () => {
       readyState(projection({ runs, messages: [...messages, userPrompt(5)], items: [notice] })),
     );
     expect(seen.at(-1)).toBe(first);
+    unsubscribe();
+  });
+
+  // C4-1: a stream's updates do not tell the finished runs again.
+  it("tells a finished run once while its entries stay the same", () => {
+    let serialized = 0;
+    const output = {
+      toJSON: () => {
+        serialized += 1;
+        return { content: [] };
+      },
+    };
+    const runs = [run(1, "completed")];
+    const base = projection({
+      runs,
+      messages: [quietPrompt(1), reply(1, QUIET_ROUTINE_EMPTY_REPLY)],
+      items: [
+        item("tool", RunId.make("run-1"), {
+          type: "dynamic_tool",
+          toolName: "read_mail",
+          input: {},
+          output,
+        }),
+      ],
+    });
+    const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(readyState(base));
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => Atom.make<EnvironmentThreadShell | null>(null),
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    const seen: Array<ReadonlySet<RunId>> = [];
+    const unsubscribe = registry.subscribe(atoms.quietRunIdsAtom(ref), (ids) => seen.push(ids), {
+      immediate: true,
+    });
+    expect([...seen.at(-1)!]).toEqual([RunId.make("run-1")]);
+    expect(serialized).toBe(1);
+    // A later run streams: run 1's entries are the same objects.
+    const streaming = (text: string) =>
+      readyState({
+        ...base,
+        runs: [...runs, run(2, "running")],
+        messages: [...base.messages, quietPrompt(2)],
+        turnItems: [
+          ...base.turnItems,
+          itemOf(quietPrompt(2), [run(2, "running")]),
+          itemOf(reply(2, text, { streaming: true }), [run(2, "running")]),
+        ],
+      });
+    registry.set(stateAtom, streaming("Spraw"));
+    registry.set(stateAtom, streaming("Sprawdzam"));
+    expect(serialized).toBe(1);
+    expect([...seen.at(-1)!]).toEqual([RunId.make("run-1")]);
+    // A changed entry of run 1 is told again.
+    registry.set(
+      stateAtom,
+      readyState({
+        ...base,
+        turnItems: base.turnItems.map((entry) =>
+          entry.type === "assistant_message" ? { ...entry, text: "Nowy mail." } : entry,
+        ),
+      }),
+    );
+    expect(seen.at(-1)?.size).toBe(0);
+    unsubscribe();
+  });
+
+  it("tells a finished run again when the message it read its reply from changes", () => {
+    const runs = [run(1, "completed")];
+    const marker = reply(1, QUIET_ROUTINE_EMPTY_REPLY, { id: MessageId.make("r") });
+    const omitted = { ...itemOf(marker, runs), text: "", textOmitted: true } as never;
+    const base = projection({
+      runs,
+      messages: [quietPrompt(1), marker],
+      turnItems: [itemOf(quietPrompt(1), runs), omitted],
+    });
+    const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(readyState(base));
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => Atom.make<EnvironmentThreadShell | null>(null),
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    const unsubscribe = registry.subscribe(atoms.quietRunIdsAtom(ref), () => undefined);
+    expect(registry.get(atoms.quietRunIdsAtom(ref)).size).toBe(1);
+    registry.set(
+      stateAtom,
+      readyState({ ...base, messages: [base.messages[0]!, { ...marker, text: "Nowy mail." }] }),
+    );
+    expect(registry.get(atoms.quietRunIdsAtom(ref)).size).toBe(0);
     unsubscribe();
   });
 

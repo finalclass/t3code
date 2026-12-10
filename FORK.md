@@ -211,10 +211,11 @@ is unchanged, so the Android push the server sends still arrives.
   it runs, no finished dot after it, and an earlier unseen finish still lights. Waiting on the user
   always shows. When the loaded history is cut off (a gap in run ordinals, or no run 1), the
   resolver uses the last visible run it remembers (`lastVisibleRun`), but only when the history it
-  saw is unbroken: the run right before this one (by ordinal) must be the run the shell last showed
-  (`priorRunId`). A run that went by unseen (the connection was down) drops `lastVisibleRun`.
-  Otherwise, or with nothing remembered, the view says `previousKnown: false` and the shell shows as it is, so a cut-off history never clears
-  a dot. Only the notification stays silent. A run whose prompt or answer is paged out is told
+  saw is unbroken: this client must itself have told the end of the run right before this one (by
+  ordinal), quiet or visible (`lastEndedRunId`, as `priorRunId`). Seeing only that run's start is
+  not enough: it may have ended with words while the connection was down. Otherwise, or with
+  nothing remembered, the view says `previousKnown: false` and the shell shows as it is, so a
+  cut-off history never clears a dot. Only the notification stays silent. A run whose prompt or answer is paged out is told
   `unknown` and read as a cut-off history: it never becomes `lastVisibleRun`.
 - `ThreadNotificationCoordinator` holds a bot's completion until it is told and passes an empty
   quiet run to the gate as `quiet`, so it neither toasts nor plays a sound. A held completion still
@@ -234,7 +235,11 @@ two such runs starts a new row. Only runs the classifier lists as empty fold (bo
 read `quietRunIdsAtom` over the full thread state; web through `useQuietRoutineRunIds`). The full
 state holds the final text of entries loaded with older history, which the thread structure leaves
 out (it drops an answer's text and the loaded entries have no message to read it from), so a run
-loaded later still folds. A message still streaming is never read for its text. A running run,
+loaded later still folds. A message still streaming is never read for its text. Known limitation:
+when an older run has left the snapshot's window, a page of older history adds its entries without
+the run record, so such an empty run is not told and stays expanded (the safe side). A finished
+run's verdict is kept with the objects telling it read (its entries, roots, nodes and messages), so
+a stream's updates do not tell finished runs again while those stay the same. A running run,
 or one with any entry not on the allow-list above, never folds. The row takes
 the place of the first run's prompt (its anchor), found by entry order, not by time, so runs with
 equal timestamps keep their order. Tapping the row expands the runs in place; it uses the same
