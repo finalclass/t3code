@@ -14,18 +14,24 @@ import {
   type ThreadFeedLatestRun,
 } from "./threadActivity";
 
-/** Presents the feed with collapsed quiet routine runs left out, then places one row per fold. */
+/**
+ * Presents the feed with collapsed quiet routine runs left out but for each fold's anchor, then
+ * puts one row per fold at its anchor's row. Only runs in `completedRunIds` fold.
+ */
 export function presentQuietRoutineFeed(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
   expandedRunIds: ReadonlySet<RunId>,
+  completedRunIds: ReadonlySet<RunId>,
   present: (feed: ReadonlyArray<ThreadFeedEntry>) => ThreadFeedEntry[],
   resolve: MessageResolver = m,
 ): ThreadFeedEntry[] {
   const { entries, folds } = foldQuietRoutineEntries(feed, {
+    idOf: (entry) => entry.id,
     runIdOf: (entry) => (entry.type === "message" ? entry.message.runId : entry.runId),
     messageOf: (entry) => (entry.type === "message" ? entry.message : null),
     activeRunId: threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null,
+    completedRunIds,
     expandedRunIds,
   });
   if (folds.length === 0) return present(feed);

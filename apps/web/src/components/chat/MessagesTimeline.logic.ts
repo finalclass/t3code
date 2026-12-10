@@ -1631,6 +1631,8 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    // Fork: the thread's completed runs; only these quiet routine runs fold (FORK.md).
+    quietRoutineCompletedRunIds?: ReadonlySet<RunId>;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {

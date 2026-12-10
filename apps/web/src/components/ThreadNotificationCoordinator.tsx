@@ -48,6 +48,8 @@ import {
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 import { toastManager } from "./ui/toast";
+// Fork: held completions of a bot's quiet routine runs; see FORK.md.
+import { createDeferredRoutineCompletions, routineCompletion } from "./quietRoutineNotifications";
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -69,6 +71,10 @@ interface WatchedEnvironment {
   // Fork: each bot thread's quiet routine view, watched so a told run observes again.
   readonly routineWatches: Map<ThreadId, () => void>;
   reobserve: () => void;
+  // Fork: held completions whose thread moved on to another run, told by run.
+  readonly deferred: ReturnType<
+    typeof createDeferredRoutineCompletions<ThreadId, NotificationState>
+  >;
 }
 
 /**
@@ -314,8 +320,13 @@ export function startThreadNotifications(
       const completed = status === "ready" && thread.latestRun?.status === "completed";
       const routine =
         view === null ? "show" : quietRoutineNotification(quietRoutineNeed(thread), view);
-      // A held completion waits as if unfinished; the gate sees it once the run is told.
-      const settled = completed && !monitorHoldsWakeCompletion(rawThread) && routine !== "hold";
+      // A held completion waits as if unfinished; the gate sees it once the run is told. Its
+      // time is reported anyway, so a first sighting stays seen.
+      const { settled, reportsCompletedAt } = routineCompletion({
+        completed,
+        monitorHolds: monitorHoldsWakeCompletion(rawThread),
+        routine,
+      });
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
@@ -326,7 +337,7 @@ export function startThreadNotifications(
         attention,
         requestId,
         settled,
-        completedAt: settled ? completedAt : null,
+        completedAt: reportsCompletedAt ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
         routineView: view,
         routine,
@@ -342,12 +353,21 @@ export function startThreadNotifications(
       unwatch();
       entry.routineWatches.delete(threadId);
     }
+    entry.deferred.retain(botThreadIds);
     const now = Date.now();
     for (const [prior, state] of changed) {
-      entry.gate.observe(state.thread.id, prior, state, {
+      const options = {
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true || state.routine === "silence",
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+      };
+      entry.gate.observe(state.thread.id, prior, state, options);
+      if (state.routineView === null) continue;
+      entry.deferred.track(state.thread.id, {
+        runId: state.thread.latestRun?.runId ?? null,
+        held: state.routine === "hold" && state.completedAt !== null,
+        state,
+        notifiable: prior !== undefined && !options.archived && !options.quiet && !options.snoozed,
       });
     }
   };
@@ -359,6 +379,19 @@ export function startThreadNotifications(
       unsubscribe: () => {},
       routineWatches: new Map(),
       reobserve: () => {},
+      deferred: createDeferredRoutineCompletions<ThreadId, NotificationState>({
+        watch: (threadId, runId, onChange) => {
+          const atom = quietRoutine.runEndViewAtom({ environmentId, threadId }, runId);
+          const stop = registry.subscribe(atom, onChange);
+          return { read: () => registry.get(atom), stop };
+        },
+        notify: (threadId, held) => {
+          const current = entry.previous.get(threadId);
+          if (current === undefined || current.thread.archivedAt !== null) return;
+          if (isSnoozedForNotification(current.thread, held.completedAt, Date.now())) return;
+          present(environmentId, held, "completion");
+        },
+      }),
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
         if (state) present(environmentId, state, kind);
@@ -399,6 +432,7 @@ export function startThreadNotifications(
       unsubscribeDelegated();
       for (const unwatch of entry.routineWatches.values()) unwatch();
       entry.routineWatches.clear();
+      entry.deferred.clear();
       entry.gate.clear();
     };
     return entry;

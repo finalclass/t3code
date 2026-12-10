@@ -308,10 +308,12 @@ import { serverEnvironment } from "../../state/server";
 import { useModelMentions } from "../../state/model-mentions";
 import { composerDocumentAttachmentRecord } from "../../lib/composerContext";
 import * as Option from "effect/Option";
+import { useAtomValue } from "@effect/atom-react";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  quietRoutine,
   threadEnvironment,
 } from "../../state/threads";
 import { ThreadWorkflowOpening, useWorkflowOpening } from "./thread-workflow-opening";
@@ -1887,7 +1889,7 @@ function RunFoldButton({
   entry: Extract<ThreadFeedEntry, { type: "run-fold" }>;
   environmentId: EnvironmentId;
   threadId: ThreadId;
-  onToggle: (runId: RunId) => void;
+  onToggle: (runId: RunId, anchorKey?: string) => void;
   rowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
   iconColor: ColorValue;
 }) {
@@ -1917,7 +1919,8 @@ function RunFoldButton({
   const toggle = () => {
     setFailed(false);
     if (error && entry.expanded) load();
-    else onToggle(entry.runId);
+    // Fork: anchor on the row's own id, which a quiet routine fold sets apart (FORK.md).
+    else onToggle(entry.runId, entry.id);
   };
 
   return (
@@ -1995,7 +1998,7 @@ function renderFeedEntry(
     readonly onToggleWorkGroup: (groupId: string, anchorKey?: string) => void;
     readonly onToggleWorkRow: (rowId: string, anchorKey?: string, groupId?: string) => void;
     readonly onToggleUserMessage: (rowId: string, anchorKey: string) => void;
-    readonly onToggleTurnFold: (runId: RunId) => void;
+    readonly onToggleTurnFold: (runId: RunId, anchorKey?: string) => void;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
@@ -2988,12 +2991,20 @@ function useThreadFeedPresentation(
   const [feedCache] = useState(createThreadFeedCache);
   const messages = useMessages();
   const locale = useLocale();
+  // Fork: only the thread's completed quiet routine runs fold; see FORK.md.
+  const completedRunIds = useAtomValue(
+    quietRoutine.completedRunIdsAtom({
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+    }),
+  );
   return appendPendingThreadMessages(
     // Fork: a bot's quiet routine runs fold into one row; see FORK.md.
     presentQuietRoutineFeed(
       props.feed,
       props.latestRun,
       expandedTurnIds,
+      completedRunIds,
       (feed) =>
         deriveThreadFeedPresentation(
           feed,
@@ -4122,8 +4133,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onToggleWorkRow(rowId, anchorKey);
   };
 
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`run-fold:${runId}`);
+  // Fork: a quiet routine fold passes its own row's id (FORK.md).
+  const onToggleTurnFold = (runId: RunId, anchorKey?: string) => {
+    preserveDisclosurePosition(anchorKey ?? `run-fold:${runId}`);
     setInteractionState((current) => {
       const next = new Set(current.expandedTurnIds);
       if (next.has(runId)) {

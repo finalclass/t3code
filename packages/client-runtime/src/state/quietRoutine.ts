@@ -2,7 +2,6 @@
 // routine runs"). A scheduled prompt carrying QUIET_ROUTINE_TAG is quiet; an empty run replies
 // exactly QUIET_ROUTINE_EMPTY_REPLY. Anything else is a visible run; doubt resolves to visible.
 import type {
-  OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   RunId,
@@ -44,7 +43,11 @@ export function isQuietRoutinePrompt(message: PromptMessage): boolean {
   return fromSchedule && message.text.includes(QUIET_ROUTINE_TAG);
 }
 
-/** The reply is the empty-run marker alone; surrounding whitespace or one pair of backticks is allowed. */
+/**
+ * The reply is the empty-run marker alone. Tolerated around it: surrounding whitespace, and one
+ * pair of inline backticks, since agents often format a token as code. Nothing else is: any other
+ * text, a fenced code block or a second marker makes the reply, and so the run, visible.
+ */
 export function isQuietRoutineEmptyReply(text: string): boolean {
   let reply = text.trim();
   if (reply.length > 2 && reply.startsWith("`") && reply.endsWith("`")) {
@@ -60,28 +63,37 @@ export interface QuietRoutineTimelineMessage extends PromptMessage {
 }
 
 /**
- * Runs an open thread folds away: a quiet routine's prompt whose latest reply is the empty-run
- * marker alone, finished streaming. The active run never folds.
+ * Runs an open thread folds away: completed, not active, with exactly one message besides the
+ * agent's (the quiet routine's prompt), and every reply finished and either blank or the empty-run
+ * marker, at least one of them the marker. A steer or any other text keeps the run visible.
  */
 function quietRoutineEmptyRunIds(
   messages: Iterable<QuietRoutineTimelineMessage>,
-  activeRunId: RunId | null = null,
+  options: { readonly activeRunId: RunId | null; readonly completedRunIds: ReadonlySet<RunId> },
 ): ReadonlySet<RunId> {
-  const quietPrompts = new Set<RunId>();
-  const latestReply = new Map<RunId, QuietRoutineTimelineMessage>();
+  const runs = new Map<RunId, { prompts: number; others: number; markers: number; bad: boolean }>();
   for (const message of messages) {
     if (message.runId === null) continue;
-    if (isQuietRoutinePrompt(message)) quietPrompts.add(message.runId);
-    else if (message.role === "assistant") latestReply.set(message.runId, message);
+    let run = runs.get(message.runId);
+    if (run === undefined) {
+      run = { prompts: 0, others: 0, markers: 0, bad: false };
+      runs.set(message.runId, run);
+    }
+    if (isQuietRoutinePrompt(message)) run.prompts += 1;
+    else if (message.role !== "assistant") run.others += 1;
+    else if (message.streaming) run.bad = true;
+    else if (isQuietRoutineEmptyReply(message.text)) run.markers += 1;
+    else if (message.text.trim() !== "") run.bad = true;
   }
   const runIds = new Set<RunId>();
-  for (const runId of quietPrompts) {
-    const reply = latestReply.get(runId);
+  for (const [runId, run] of runs) {
     if (
-      runId !== activeRunId &&
-      reply !== undefined &&
-      !reply.streaming &&
-      isQuietRoutineEmptyReply(reply.text)
+      runId !== options.activeRunId &&
+      options.completedRunIds.has(runId) &&
+      run.prompts === 1 &&
+      run.others === 0 &&
+      run.markers > 0 &&
+      !run.bad
     ) {
       runIds.add(runId);
     }
@@ -97,6 +109,8 @@ export interface QuietRoutineFold {
   readonly latestAt: string;
   readonly runIds: ReadonlySet<RunId>;
   readonly expanded: boolean;
+  /** The first run's prompt: it stays among the entries, and its row marks where the fold goes. */
+  readonly anchorId: string;
 }
 
 interface FoldDraft {
@@ -104,24 +118,29 @@ interface FoldDraft {
   startedAt: string;
   latestAt: string;
   runIds: Set<RunId>;
+  anchorId: string | null;
 }
 
 /**
  * Folds an open thread's empty quiet routine runs: returns the entries to show (a collapsed fold's
- * entries left out) and the folds. Anything between two quiet runs keeps them in separate folds.
+ * entries left out, but for its anchor) and the folds. Anything between two quiet runs keeps them
+ * in separate folds. Only runs in `completedRunIds` fold; a run of unknown status stays.
  */
 export function foldQuietRoutineEntries<Entry extends { readonly createdAt: string }>(
   entries: ReadonlyArray<Entry>,
   options: {
+    readonly idOf: (entry: Entry) => string;
     readonly runIdOf: (entry: Entry) => RunId | null;
     readonly messageOf: (entry: Entry) => QuietRoutineTimelineMessage | null;
     readonly activeRunId: RunId | null;
+    readonly completedRunIds: ReadonlySet<RunId>;
     readonly expandedRunIds: ReadonlySet<RunId> | undefined;
   },
 ): { readonly entries: ReadonlyArray<Entry>; readonly folds: ReadonlyArray<QuietRoutineFold> } {
+  if (options.completedRunIds.size === 0) return { entries, folds: [] };
   const quietRunIds = quietRoutineEmptyRunIds(
     entries.flatMap((entry) => options.messageOf(entry) ?? []),
-    options.activeRunId,
+    options,
   );
   if (quietRunIds.size === 0) return { entries, folds: [] };
   const drafts: FoldDraft[] = [];
@@ -133,47 +152,96 @@ export function foldQuietRoutineEntries<Entry extends { readonly createdAt: stri
       open = null;
       continue;
     }
-    if (draftByRunId.has(runId)) continue;
-    if (open === null) {
-      open = { runId, startedAt: entry.createdAt, latestAt: entry.createdAt, runIds: new Set() };
-      drafts.push(open);
+    let draft = draftByRunId.get(runId);
+    if (draft === undefined) {
+      if (open === null) {
+        open = {
+          runId,
+          startedAt: entry.createdAt,
+          latestAt: entry.createdAt,
+          runIds: new Set(),
+          anchorId: null,
+        };
+        drafts.push(open);
+      }
+      draft = open;
+      draft.runIds.add(runId);
+      draft.latestAt = entry.createdAt;
+      draftByRunId.set(runId, draft);
     }
-    open.runIds.add(runId);
-    open.latestAt = entry.createdAt;
-    draftByRunId.set(runId, open);
+    const message = options.messageOf(entry);
+    if (draft.anchorId === null && message !== null && isQuietRoutinePrompt(message)) {
+      draft.anchorId = options.idOf(entry);
+    }
   }
-  const expanded = (draft: FoldDraft) => options.expandedRunIds?.has(draft.runId) ?? false;
+  const folds: QuietRoutineFold[] = drafts.flatMap((draft) =>
+    draft.anchorId === null
+      ? []
+      : [
+          {
+            runId: draft.runId,
+            startedAt: draft.startedAt,
+            latestAt: draft.latestAt,
+            runIds: draft.runIds,
+            expanded: options.expandedRunIds?.has(draft.runId) ?? false,
+            anchorId: draft.anchorId,
+          },
+        ],
+  );
+  const foldByRunId = new Map<RunId, QuietRoutineFold>();
+  for (const fold of folds) for (const runId of fold.runIds) foldByRunId.set(runId, fold);
   return {
     entries: entries.filter((entry) => {
       const runId = options.runIdOf(entry);
-      const draft = runId === null ? undefined : draftByRunId.get(runId);
-      return draft === undefined || expanded(draft);
+      const fold = runId === null ? undefined : foldByRunId.get(runId);
+      return fold === undefined || fold.expanded || options.idOf(entry) === fold.anchorId;
     }),
-    folds: drafts.map((draft) => ({ ...draft, expanded: expanded(draft) })),
+    folds,
   };
 }
 
-/** Places each fold's row before the first row that starts at or after the fold. */
-export function placeQuietRoutineFolds<Row extends { readonly createdAt: string | null }>(
+/**
+ * Places each fold's row where its anchor's row is, by the entries' order rather than their time:
+ * a collapsed fold's row replaces the anchor's, an expanded one goes right before it. A fold whose
+ * anchor no row shows goes before the first row that starts after it.
+ */
+export function placeQuietRoutineFolds<
+  Row extends { readonly id: string; readonly createdAt: string | null },
+>(
   rows: ReadonlyArray<Row>,
   folds: ReadonlyArray<QuietRoutineFold>,
   foldRow: (fold: QuietRoutineFold) => Row,
 ): Row[] {
+  const byAnchor = new Map(folds.map((fold) => [fold.anchorId, fold]));
+  const placed = new Set<QuietRoutineFold>();
   const result: Row[] = [];
-  let next = 0;
   for (const row of rows) {
+    const fold = byAnchor.get(row.id);
+    if (fold === undefined || placed.has(fold)) {
+      result.push(row);
+      continue;
+    }
+    placed.add(fold);
+    result.push(foldRow(fold));
+    if (fold.expanded) result.push(row);
+  }
+  const unplaced = folds.filter((fold) => !placed.has(fold));
+  if (unplaced.length === 0) return result;
+  const merged: Row[] = [];
+  let next = 0;
+  for (const row of result) {
     while (
-      next < folds.length &&
+      next < unplaced.length &&
       row.createdAt !== null &&
-      Date.parse(row.createdAt) >= Date.parse(folds[next]!.startedAt)
+      Date.parse(row.createdAt) > Date.parse(unplaced[next]!.startedAt)
     ) {
-      result.push(foldRow(folds[next]!));
+      merged.push(foldRow(unplaced[next]!));
       next += 1;
     }
-    result.push(row);
+    merged.push(row);
   }
-  for (; next < folds.length; next += 1) result.push(foldRow(folds[next]!));
-  return result;
+  for (; next < unplaced.length; next += 1) merged.push(foldRow(unplaced[next]!));
+  return merged;
 }
 
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
@@ -185,32 +253,36 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * - visible: not a quiet routine, or a quiet routine that said something, failed or stopped.
- * - quiet-active: a quiet routine still running.
- * - quiet-empty: a quiet routine that completed with the empty-run marker alone.
- * - unknown: the projection does not hold the run or its final reply yet.
+ * visible: not quiet, or it said something, got another message, failed or stopped. quiet-active:
+ * still running. quiet-empty: completed with nothing but the marker. unknown: the projection does
+ * not hold the run or its final reply yet.
  */
 export type QuietRoutineRunVerdict = "visible" | "quiet-active" | "quiet-empty" | "unknown";
 
-type RunProjection = Pick<OrchestrationV2ThreadProjection, "runs" | "messages">;
+type RunProjection = Pick<
+  OrchestrationV2ThreadProjection,
+  "runs" | "attempts" | "nodes" | "messages"
+>;
 
-function finalRootReply(
+/**
+ * Who wrote an agent message, by its node: the run's own agent (its node hangs under a root of one
+ * of the run's attempts), a subagent (a subagent node sits on the way up), or unknown.
+ */
+function replyAuthor(
   projection: RunProjection,
-  run: OrchestrationV2Run,
-): OrchestrationV2ConversationMessage | null {
-  let latest: OrchestrationV2ConversationMessage | null = null;
-  for (const message of projection.messages) {
-    if (message.runId !== run.id || message.role !== "assistant") continue;
-    // Subagents write under their own nodes; only the run's own answer counts.
-    if (message.nodeId !== null && message.nodeId !== run.rootNodeId) continue;
-    if (
-      latest === null ||
-      DateTime.toEpochMillis(message.createdAt) >= DateTime.toEpochMillis(latest.createdAt)
-    ) {
-      latest = message;
-    }
+  roots: ReadonlySet<string>,
+  nodeId: string | null,
+): "agent" | "subagent" | "unknown" {
+  if (nodeId === null) return "agent";
+  let current: string | null = nodeId;
+  for (let depth = 0; current !== null && depth < 64; depth += 1) {
+    if (roots.has(current)) return "agent";
+    const node = projection.nodes.find((candidate) => candidate.id === current);
+    if (node === undefined) return "unknown";
+    if (node.kind === "subagent") return "subagent";
+    current = node.parentNodeId;
   }
-  return latest;
+  return "unknown";
 }
 
 export function classifyQuietRoutineRun(
@@ -222,12 +294,32 @@ export function classifyQuietRoutineRun(
   const prompt = projection.messages.find((message) => message.id === run.userMessageId);
   // A prompt paged out of the bounded projection cannot be told quiet.
   if (prompt === undefined || !isQuietRoutinePrompt(prompt)) return "visible";
+  // A steer restart gets a fresh root; every attempt's root is the run's own agent.
+  const roots = new Set<string>();
+  if (run.rootNodeId !== null) roots.add(run.rootNodeId);
+  for (const attempt of projection.attempts) {
+    if (attempt.runId === run.id) roots.add(attempt.rootNodeId);
+  }
+  let markers = 0;
+  let streaming = false;
+  for (const message of projection.messages) {
+    if (message.runId !== run.id || message.id === prompt.id) continue;
+    // Anything the user or the system added to the run is something to see.
+    if (message.role !== "assistant") return "visible";
+    const author = replyAuthor(projection, roots, message.nodeId);
+    if (author === "subagent") continue;
+    if (author === "unknown") return "visible";
+    if (message.streaming) {
+      streaming = true;
+      continue;
+    }
+    if (isQuietRoutineEmptyReply(message.text)) markers += 1;
+    else if (message.text.trim() !== "") return "visible";
+  }
   if (ACTIVE_RUN_STATUSES.has(run.status)) return "quiet-active";
   if (run.status !== "completed") return "visible";
-  const reply = finalRootReply(projection, run);
-  if (reply === null) return "visible";
-  if (reply.streaming) return "unknown";
-  return isQuietRoutineEmptyReply(reply.text) ? "quiet-empty" : "visible";
+  if (streaming) return "unknown";
+  return markers > 0 ? "quiet-empty" : "visible";
 }
 
 function isoOrNull(value: DateTime.Utc | null): string | null {
@@ -246,24 +338,30 @@ function runSummary(run: OrchestrationV2Run): ThreadRunSummary {
 }
 
 /**
- * The newest run before `runId` that is not a quiet empty run: what the bot showed before the
- * quiet runs. Null when the projection holds none.
+ * What the bot showed before `runId`'s quiet runs: the newest earlier run that is not a quiet empty
+ * run. "none" only when every run back to the thread's first is in the projection and quiet; a gap
+ * in the run ordinals may be history the bounded projection left out, so it reads as "truncated".
  */
-export function previousVisibleRun(
-  projection: RunProjection,
-  runId: RunId,
-): ThreadRunSummary | null {
+export type PreviousVisibleRun =
+  | { readonly kind: "found"; readonly run: ThreadRunSummary }
+  | { readonly kind: "none" }
+  | { readonly kind: "truncated" };
+
+export function previousVisibleRun(projection: RunProjection, runId: RunId): PreviousVisibleRun {
   const run = projection.runs.find((candidate) => candidate.id === runId);
-  if (run === undefined) return null;
+  if (run === undefined) return { kind: "truncated" };
   const earlier = projection.runs
     .filter((candidate) => candidate.ordinal < run.ordinal)
     .sort((left, right) => right.ordinal - left.ordinal);
+  let expected = run.ordinal - 1;
   for (const candidate of earlier) {
+    if (candidate.ordinal !== expected) return { kind: "truncated" };
     if (classifyQuietRoutineRun(projection, candidate.id) !== "quiet-empty") {
-      return runSummary(candidate);
+      return { kind: "found", run: runSummary(candidate) };
     }
+    expected -= 1;
   }
-  return null;
+  return expected <= 0 ? { kind: "none" } : { kind: "truncated" };
 }
 
 /** The bot's own thread: Add bot gives it an id made from its project's id. */
@@ -280,16 +378,26 @@ type NeedShell = Pick<
   | "pendingSubagentRequest"
   | "pendingGuestMessageCount"
   | "latestUserMessageAt"
-  | "latestUserAuthoredMessageAt"
 >;
 
 export type QuietRoutineNeed =
-  | { readonly kind: "visible"; readonly runId: RunId | null }
-  | { readonly kind: "resolve"; readonly runId: RunId; readonly phase: "start" | "end" };
+  | {
+      readonly kind: "visible";
+      readonly runId: RunId | null;
+      readonly run: ThreadRunSummary | null;
+    }
+  | {
+      readonly kind: "resolve";
+      readonly runId: RunId;
+      readonly phase: "start" | "end";
+      /** The shell's summary of the run; null when the run is not the shell's latest. */
+      readonly run: ThreadRunSummary | null;
+    };
 
 const visibleNeed = (shell: Pick<NeedShell, "latestRun"> | null): QuietRoutineNeed => ({
   kind: "visible",
   runId: shell?.latestRun?.runId ?? null,
+  run: shell?.latestRun ?? null,
 });
 
 function parseMs(value: string | null | undefined): number | null {
@@ -300,7 +408,9 @@ function parseMs(value: string | null | undefined): number | null {
 
 /**
  * Whether the shell's latest run must be read from the thread to be told quiet, and at which
- * end of the run. Anything the shell alone shows as visible needs no read.
+ * end of the run. Anything the shell alone shows as visible needs no read. The shell cannot tell
+ * a routine's prompt from the user's (a routine made in settings is the user's too), so every
+ * other run is read.
  */
 export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
   if (shell === null || shell.latestRun === null) return visibleNeed(shell);
@@ -313,15 +423,11 @@ export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
   ) {
     return visibleNeed(shell);
   }
-  // A routine's prompt is the agent's, not the user's: when the newest user-role message is one
-  // the user wrote, the run answers the user.
-  const latestUserMessageAt = parseMs(shell.latestUserMessageAt);
-  if (latestUserMessageAt === null) return visibleNeed(shell);
-  const authoredAt = parseMs(shell.latestUserAuthoredMessageAt);
-  if (authoredAt !== null && authoredAt >= latestUserMessageAt) return visibleNeed(shell);
+  // A run with no prompt at all is no routine's.
+  if (parseMs(shell.latestUserMessageAt) === null) return visibleNeed(shell);
   const run = shell.latestRun;
   if (ACTIVE_RUN_STATUSES.has(run.status)) {
-    return { kind: "resolve", runId: run.runId, phase: "start" };
+    return { kind: "resolve", runId: run.runId, phase: "start", run };
   }
   if (run.status !== "completed") return visibleNeed(shell);
   // A completion already seen shows nothing either way.
@@ -329,13 +435,13 @@ export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
   const visitedAt = parseMs(shell.lastVisitedAt);
   if (completedAt !== null && visitedAt !== null && completedAt <= visitedAt)
     return visibleNeed(shell);
-  return { kind: "resolve", runId: run.runId, phase: "end" };
+  return { kind: "resolve", runId: run.runId, phase: "end", run };
 }
 
 /**
- * - visible: show the shell as it is.
- * - pending: still being told; a bot's dot keeps what it showed and its notification waits.
- * - quiet: show the shell with the run hidden behind `previousVisibleRun`.
+ * visible: show the shell as it is. pending: being told; the dot keeps what it showed and the
+ * notification waits. quiet: with `previousKnown` the run hides behind `previousVisibleRun`;
+ * without it (history cut off, nothing remembered) only the notification stays silent.
  */
 export type QuietRoutineView =
   | { readonly kind: "visible"; readonly runId: RunId | null }
@@ -345,6 +451,7 @@ export type QuietRoutineView =
       readonly runId: RunId;
       /** False while the run's end is still being told; a notification waits on it. */
       readonly settled: boolean;
+      readonly previousKnown: boolean;
       readonly previousVisibleRun: ThreadRunSummary | null;
     };
 
@@ -353,7 +460,10 @@ export interface QuietRoutineMemo {
   readonly runId: RunId | null;
   readonly start: "visible" | "quiet" | null;
   readonly end: "visible" | "quiet" | null;
-  readonly previousVisibleRun: ThreadRunSummary | null;
+  /** What the run hides behind once told quiet; null while that is not known. */
+  readonly previous: { readonly run: ThreadRunSummary | null } | null;
+  /** The run the shell last showed as visible, kept across runs for a cut-off history. */
+  readonly lastVisibleRun: ThreadRunSummary | null;
   /** The phase being read and when reading it gives up, as `${runId}:${phase}`. */
   readonly reading: { readonly key: string; readonly deadline: number } | null;
 }
@@ -362,7 +472,8 @@ const EMPTY_MEMO: QuietRoutineMemo = {
   runId: null,
   start: null,
   end: null,
-  previousVisibleRun: null,
+  previous: null,
+  lastVisibleRun: null,
   reading: null,
 };
 
@@ -384,15 +495,47 @@ function viewOf(memo: QuietRoutineMemo, runId: RunId, phase: "start" | "end"): Q
   if (memo.start === "visible" || memo.end === "visible") return { kind: "visible", runId };
   const settled = phase === "start" ? memo.start === "quiet" : memo.end === "quiet";
   if (memo.start !== "quiet" && memo.end !== "quiet") return { kind: "pending", runId };
-  return { kind: "quiet", runId, settled, previousVisibleRun: memo.previousVisibleRun };
+  return {
+    kind: "quiet",
+    runId,
+    settled,
+    previousKnown: memo.previous !== null,
+    previousVisibleRun: memo.previous?.run ?? null,
+  };
+}
+
+/** Keeps `lastVisibleRun` on what the shell shows: the visible run, or a quiet run's stand-in. */
+function remember(step: QuietRoutineStep, need: QuietRoutineNeed): QuietRoutineStep {
+  const { memo, view } = step;
+  let lastVisibleRun = memo.lastVisibleRun;
+  if (view.kind === "visible" && need.run !== null && need.runId === view.runId) {
+    lastVisibleRun = need.run;
+  } else if (view.kind === "quiet" && view.previousVisibleRun !== null) {
+    lastVisibleRun = view.previousVisibleRun;
+  } else if (need.run !== null && lastVisibleRun?.runId === need.run.runId) {
+    lastVisibleRun = need.run;
+  }
+  return lastVisibleRun === memo.lastVisibleRun
+    ? step
+    : { ...step, memo: { ...memo, lastVisibleRun } };
 }
 
 /**
- * One step of telling the shell's latest run quiet or visible. Without a snapshot it says whether
- * a read is needed; with one it tells the run, or waits for the projection to catch up until the
- * deadline, after which the run shows as visible.
+ * One step of telling a run quiet or visible. Without a snapshot it says whether a read is
+ * needed; with one it tells the run, or waits for the projection to catch up until the deadline,
+ * after which the run shows as visible.
  */
 export function stepQuietRoutine(input: {
+  readonly memo: QuietRoutineMemo | null;
+  readonly need: QuietRoutineNeed;
+  readonly snapshot: QuietRoutineSnapshot | null;
+  readonly now: number;
+  readonly timeoutMs?: number;
+}): QuietRoutineStep {
+  return remember(tell(input), input.need);
+}
+
+function tell(input: {
   readonly memo: QuietRoutineMemo | null;
   readonly need: QuietRoutineNeed;
   readonly snapshot: QuietRoutineSnapshot | null;
@@ -412,7 +555,7 @@ export function stepQuietRoutine(input: {
   let memo: QuietRoutineMemo =
     input.memo !== null && input.memo.runId === need.runId
       ? input.memo
-      : { ...EMPTY_MEMO, runId: need.runId };
+      : { ...EMPTY_MEMO, runId: need.runId, lastVisibleRun: input.memo?.lastVisibleRun ?? null };
   const told = (verdict: "visible" | "quiet") =>
     need.phase === "start" ? { start: verdict } : { end: verdict };
   const settledFor = (value: QuietRoutineMemo) =>
@@ -453,11 +596,21 @@ export function stepQuietRoutine(input: {
   if (verdict === "visible") return giveUp();
   // The shell says the run ended, but the projection has not caught up yet.
   if (need.phase === "end" && verdict === "quiet-active") return waiting;
+  const found = previousVisibleRun(snapshot.projection, need.runId);
+  const remembered = memo.lastVisibleRun;
+  const previous =
+    found.kind === "found"
+      ? { run: found.run }
+      : found.kind === "none"
+        ? { run: null }
+        : remembered !== null && remembered.runId !== need.runId
+          ? { run: remembered }
+          : null;
   const next: QuietRoutineMemo = {
     ...memo,
     start: "quiet",
     ...(need.phase === "end" ? { end: "quiet" as const } : {}),
-    previousVisibleRun: previousVisibleRun(snapshot.projection, need.runId),
+    previous,
     reading: null,
   };
   return { memo: next, view: viewOf(next, need.runId, need.phase), read: false, deadline: null };
@@ -495,6 +648,7 @@ export function quietRoutineShell<T extends ShellForHiding>(
 ): T | null {
   if (view.kind === "visible") return shell;
   if (view.kind === "pending") return null;
+  if (!view.previousKnown) return shell;
   return hideQuietRoutineRun(shell, view.previousVisibleRun);
 }
 
@@ -514,9 +668,11 @@ interface ResolverState {
   readonly view: QuietRoutineView;
 }
 
+const NO_RUN_IDS: ReadonlySet<RunId> = new Set();
+
 /**
- * How a bot's latest run shows, per thread. The thread is read only while a run starts or ends
- * untold: the thread's state atom drops its subscription as soon as this stops reading it.
+ * How a bot's runs show, per thread. The thread is read only while a run starts or ends untold:
+ * the thread's state atom drops its subscription as soon as this stops reading it.
  */
 export function createQuietRoutineAtoms(input: {
   readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
@@ -525,16 +681,12 @@ export function createQuietRoutineAtoms(input: {
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentThreadState, unknown>>;
   readonly timeoutMs?: number;
 }) {
-  const stateFamily = Atom.family((key: string) =>
+  const resolver = (ref: ScopedThreadRef, needOf: (get: Atom.AtomContext) => QuietRoutineNeed) =>
     Atom.make((get): ResolverState => {
-      const ref = parseThreadKey(key);
-      const shell = get(input.threadShellAtom(ref));
       const previous = Option.getOrNull(get.self<ResolverState>());
-      const need =
-        shell !== null && isBotOwnThread(shell) ? quietRoutineNeed(shell) : visibleNeed(shell);
       const stepInput = {
         memo: previous?.memo ?? null,
-        need,
+        need: needOf(get),
         // @effect-diagnostics-next-line globalDate:off
         now: Date.now(),
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
@@ -563,24 +715,62 @@ export function createQuietRoutineAtoms(input: {
       const view =
         previous !== null && sameView(previous.view, step.view) ? previous.view : step.view;
       return { memo: step.memo, view };
-    }).pipe(Atom.withLabel(`quiet-routine:${key}`)),
-  );
+    });
+  const stateFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    return resolver(ref, (get) => {
+      const shell = get(input.threadShellAtom(ref));
+      return shell !== null && isBotOwnThread(shell) ? quietRoutineNeed(shell) : visibleNeed(shell);
+    }).pipe(Atom.withLabel(`quiet-routine:${key}`));
+  });
   const viewFamily = Atom.family((key: string) =>
     Atom.make((get) => get(stateFamily(key)).view).pipe(
       Atom.withLabel(`quiet-routine-view:${key}`),
     ),
   );
+  // One earlier run's end, told on its own once the shell's latest run has moved past it.
+  const runEndFamily = Atom.family((key: string) => {
+    const separator = key.lastIndexOf("\u0000");
+    const ref = parseThreadKey(key.slice(0, separator));
+    const runId = key.slice(separator + 1) as RunId;
+    const need: QuietRoutineNeed = { kind: "resolve", runId, phase: "end", run: null };
+    return resolver(ref, () => need).pipe(
+      Atom.map((state) => state.view),
+      Atom.withLabel(`quiet-routine-run:${key}`),
+    );
+  });
+  const completedRunIdsFamily = Atom.family((key: string) =>
+    Atom.make((get): ReadonlySet<RunId> => {
+      const snapshot = snapshotOf(get(input.threadStateAtom(parseThreadKey(key))));
+      if (snapshot.kind !== "ready") return NO_RUN_IDS;
+      const ids = new Set<RunId>();
+      for (const run of snapshot.projection.runs) if (run.status === "completed") ids.add(run.id);
+      const previous = Option.getOrNull(get.self<ReadonlySet<RunId>>());
+      return previous !== null && sameIds(previous, ids) ? previous : ids;
+    }).pipe(Atom.withLabel(`quiet-routine-completed:${key}`)),
+  );
   return {
     viewAtom: (ref: ScopedThreadRef) => viewFamily(threadKey(ref)),
+    /** How `runId` showed at its end, for a completion held while the shell moved on. */
+    runEndViewAtom: (ref: ScopedThreadRef, runId: RunId) =>
+      runEndFamily(`${threadKey(ref)}\u0000${runId}`),
+    /** The open thread's completed runs: only these fold. */
+    completedRunIdsAtom: (ref: ScopedThreadRef) => completedRunIdsFamily(threadKey(ref)),
   };
+}
+
+function sameIds(left: ReadonlySet<RunId>, right: ReadonlySet<RunId>): boolean {
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
 }
 
 function sameView(left: QuietRoutineView, right: QuietRoutineView): boolean {
   if (left.kind !== right.kind || left.runId !== right.runId) return false;
   if (left.kind !== "quiet" || right.kind !== "quiet") return true;
   return (
-    left.runId === right.runId &&
     left.settled === right.settled &&
+    left.previousKnown === right.previousKnown &&
     left.previousVisibleRun?.runId === right.previousVisibleRun?.runId &&
     left.previousVisibleRun?.status === right.previousVisibleRun?.status &&
     left.previousVisibleRun?.completedAt === right.previousVisibleRun?.completedAt

@@ -2965,3 +2965,36 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
     .element(screen.getByRole("button", { name: "Open the current tab", exact: true }))
     .toBeVisible();
 });
+
+// Fork: a quiet routine fold anchors scrolling on its own row (FORK.md, "Quiet routine runs").
+it("anchors a quiet routine fold's toggle on the fold's own row", async () => {
+  setup();
+  const runId = RunId.make("run-quiet");
+  const listRef = createRef<LegendListRef | null>();
+  await using screen = await renderTimeline(
+    [
+      message(
+        "Sprawdź pocztę. [[cicha-rutyna]]",
+        { runId, scheduledTaskId: ScheduledTaskId.make("task-mail") },
+        "quiet-prompt",
+      ),
+      message("[[nic-nowego]]", { role: "assistant", runId }, "quiet-reply"),
+    ],
+    {
+      listRef,
+      runs: [
+        {
+          id: runId,
+          ordinal: 1,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt" },
+          status: "completed",
+        } as unknown as TimelineProps["runs"][number],
+      ],
+    },
+  );
+  const anchor = vi.spyOn(listRef.current!, "anchorVisibleContent");
+  await click(screen.button(/Quiet routine run: nothing new/));
+  expect(anchor).toHaveBeenCalledWith({ key: "turn-fold:quiet:run-quiet" });
+  expect(screen.text()).toContain("[[nic-nowego]]");
+});

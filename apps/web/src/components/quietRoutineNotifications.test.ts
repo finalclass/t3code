@@ -1,0 +1,174 @@
+import type { RunId } from "@t3tools/contracts";
+import type { QuietRoutineView } from "@t3tools/client-runtime/state/quiet-routine";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  createThreadNotificationGate,
+  type ThreadNotificationObservation,
+} from "./ThreadNotificationCoordinator.logic";
+import { createDeferredRoutineCompletions, routineCompletion } from "./quietRoutineNotifications";
+
+const visible = { archived: false, quiet: false, snoozed: false };
+const runA = "run-a" as RunId;
+const runB = "run-b" as RunId;
+
+function observation(input: {
+  readonly routine: "show" | "hold" | "silence";
+  readonly reportsHeld: boolean;
+}): ThreadNotificationObservation {
+  const { settled, reportsCompletedAt } = routineCompletion({
+    completed: true,
+    monitorHolds: false,
+    routine: input.routine,
+  });
+  // `reportsHeld: false` is how a held completion reached the gate before C1-6.
+  const reports = input.reportsHeld ? reportsCompletedAt : settled;
+  return {
+    attention: null,
+    requestId: null,
+    settled,
+    completedAt: reports ? 1_000 : null,
+    backgroundWake: false,
+  };
+}
+
+describe("routineCompletion", () => {
+  it("settles only a told, unmonitored completion, and reports its time while held", () => {
+    expect(routineCompletion({ completed: true, monitorHolds: false, routine: "hold" })).toEqual({
+      settled: false,
+      reportsCompletedAt: true,
+    });
+    expect(routineCompletion({ completed: true, monitorHolds: false, routine: "show" })).toEqual({
+      settled: true,
+      reportsCompletedAt: true,
+    });
+    expect(routineCompletion({ completed: true, monitorHolds: true, routine: "show" })).toEqual({
+      settled: false,
+      reportsCompletedAt: false,
+    });
+    expect(routineCompletion({ completed: false, monitorHolds: false, routine: "show" })).toEqual({
+      settled: false,
+      reportsCompletedAt: false,
+    });
+  });
+
+  it("does not notify a completion first seen held once it is told visible", () => {
+    const told = (reportsHeld: boolean) => {
+      const notify = vi.fn();
+      const gate = createThreadNotificationGate<string>(notify);
+      const held = observation({ routine: "hold", reportsHeld });
+      gate.observe("thread", undefined, held, visible);
+      gate.observe("thread", held, observation({ routine: "show", reportsHeld }), visible);
+      return notify.mock.calls.length;
+    };
+    expect(told(true)).toBe(0);
+    // Without the held time the gate took the told completion for a new one.
+    expect(told(false)).toBe(1);
+  });
+
+  it("still notifies a completion held after the thread was already seen", () => {
+    const notify = vi.fn();
+    const gate = createThreadNotificationGate<string>(notify);
+    const working: ThreadNotificationObservation = {
+      attention: null,
+      requestId: null,
+      settled: false,
+      completedAt: null,
+      backgroundWake: false,
+    };
+    const held = observation({ routine: "hold", reportsHeld: true });
+    gate.observe("thread", undefined, working, visible);
+    gate.observe("thread", working, held, visible);
+    expect(notify).not.toHaveBeenCalled();
+    gate.observe("thread", held, observation({ routine: "show", reportsHeld: true }), visible);
+    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
+  });
+});
+
+function deferredHarness() {
+  const views = new Map<RunId, QuietRoutineView>();
+  const listeners = new Map<RunId, () => void>();
+  const stopped: RunId[] = [];
+  const notify = vi.fn();
+  const deferred = createDeferredRoutineCompletions<string, string>({
+    watch: (_key, runId, onChange) => {
+      listeners.set(runId, onChange);
+      return {
+        read: () => views.get(runId) ?? { kind: "pending", runId },
+        stop: () => {
+          listeners.delete(runId);
+          stopped.push(runId);
+        },
+      };
+    },
+    notify,
+  });
+  const tell = (runId: RunId, view: QuietRoutineView) => {
+    views.set(runId, view);
+    listeners.get(runId)?.();
+  };
+  return { deferred, notify, tell, listeners, stopped };
+}
+
+const quiet = (runId: RunId, settled: boolean): QuietRoutineView => ({
+  kind: "quiet",
+  runId,
+  settled,
+  previousKnown: true,
+  previousVisibleRun: null,
+});
+
+describe("createDeferredRoutineCompletions", () => {
+  it("tells a held completion once its thread has moved on to another run", () => {
+    const { deferred, notify, tell, listeners } = deferredHarness();
+    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: true });
+    expect(listeners.size).toBe(0);
+    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    expect(listeners.has(runA)).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+    tell(runA, { kind: "visible", runId: runA });
+    expect(notify.mock.calls).toEqual([["thread", "a-done"]]);
+    tell(runA, { kind: "visible", runId: runA });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a held completion told quiet", () => {
+    const { deferred, notify, tell, stopped } = deferredHarness();
+    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: true });
+    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    tell(runA, quiet(runA, false));
+    expect(stopped).toEqual([]);
+    tell(runA, quiet(runA, true));
+    expect(stopped).toEqual([runA]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("never tells a completion first seen held", () => {
+    const { deferred, notify, tell } = deferredHarness();
+    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: false });
+    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    tell(runA, { kind: "visible", runId: runA });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("leaves the latest run to the gate once it is no longer held", () => {
+    const { deferred, notify, listeners } = deferredHarness();
+    deferred.track("thread", { runId: runA, held: true, state: "a-held", notifiable: true });
+    deferred.track("thread", { runId: runA, held: false, state: "a-told", notifiable: true });
+    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    expect(listeners.size).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("stops watching threads that left, and everything on clear", () => {
+    const { deferred, stopped } = deferredHarness();
+    deferred.track("one", { runId: runA, held: true, state: "a", notifiable: true });
+    deferred.track("one", { runId: runB, held: false, state: "b", notifiable: true });
+    deferred.track("two", { runId: runA, held: true, state: "a", notifiable: true });
+    deferred.track("two", { runId: runB, held: false, state: "b", notifiable: true });
+    deferred.retain(new Set(["two"]));
+    expect(stopped).toEqual([runA]);
+    deferred.clear();
+    expect(stopped).toEqual([runA, runA]);
+  });
+});
