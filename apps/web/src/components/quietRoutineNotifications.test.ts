@@ -89,9 +89,12 @@ function deferredHarness() {
   const views = new Map<RunId, QuietRoutineView>();
   const listeners = new Map<RunId, () => void>();
   const stopped: RunId[] = [];
-  const notify = vi.fn();
+  const heldSince = new Map<RunId, number>();
+  let ready = true;
+  const notify = vi.fn((_key: string, _state: string) => ready);
   const deferred = createDeferredRoutineCompletions<string, string>({
-    watch: (_key, runId, onChange) => {
+    watch: (_key, runId, since, onChange) => {
+      heldSince.set(runId, since);
       listeners.set(runId, onChange);
       return {
         read: () => views.get(runId) ?? { kind: "pending", runId },
@@ -107,7 +110,10 @@ function deferredHarness() {
     views.set(runId, view);
     listeners.get(runId)?.();
   };
-  return { deferred, notify, tell, listeners, stopped };
+  const setReady = (value: boolean) => {
+    ready = value;
+  };
+  return { deferred, notify, tell, listeners, stopped, heldSince, setReady };
 }
 
 const quiet = (runId: RunId, settled: boolean): QuietRoutineView => ({
@@ -121,9 +127,21 @@ const quiet = (runId: RunId, settled: boolean): QuietRoutineView => ({
 describe("createDeferredRoutineCompletions", () => {
   it("tells a held completion once its thread has moved on to another run", () => {
     const { deferred, notify, tell, listeners } = deferredHarness();
-    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: true });
+    deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-done",
+      notifiable: true,
+      now: 0,
+    });
     expect(listeners.size).toBe(0);
-    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 0,
+    });
     expect(listeners.has(runA)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
     tell(runA, { kind: "visible", runId: runA });
@@ -134,8 +152,20 @@ describe("createDeferredRoutineCompletions", () => {
 
   it("drops a held completion told quiet", () => {
     const { deferred, notify, tell, stopped } = deferredHarness();
-    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: true });
-    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-done",
+      notifiable: true,
+      now: 0,
+    });
+    deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 0,
+    });
     tell(runA, quiet(runA, false));
     expect(stopped).toEqual([]);
     tell(runA, quiet(runA, true));
@@ -145,30 +175,95 @@ describe("createDeferredRoutineCompletions", () => {
 
   it("never tells a completion first seen held", () => {
     const { deferred, notify, tell } = deferredHarness();
-    deferred.track("thread", { runId: runA, held: true, state: "a-done", notifiable: false });
-    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-done",
+      notifiable: false,
+      now: 0,
+    });
+    deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 0,
+    });
     tell(runA, { kind: "visible", runId: runA });
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("leaves the latest run to the gate once it is no longer held", () => {
     const { deferred, notify, listeners } = deferredHarness();
-    deferred.track("thread", { runId: runA, held: true, state: "a-held", notifiable: true });
-    deferred.track("thread", { runId: runA, held: false, state: "a-told", notifiable: true });
-    deferred.track("thread", { runId: runB, held: false, state: "b-running", notifiable: true });
+    deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-held",
+      notifiable: true,
+      now: 0,
+    });
+    deferred.track("thread", {
+      runId: runA,
+      held: false,
+      state: "a-told",
+      notifiable: true,
+      now: 0,
+    });
+    deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 0,
+    });
     expect(listeners.size).toBe(0);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it("stops watching threads that left, and everything on clear", () => {
     const { deferred, stopped } = deferredHarness();
-    deferred.track("one", { runId: runA, held: true, state: "a", notifiable: true });
-    deferred.track("one", { runId: runB, held: false, state: "b", notifiable: true });
-    deferred.track("two", { runId: runA, held: true, state: "a", notifiable: true });
-    deferred.track("two", { runId: runB, held: false, state: "b", notifiable: true });
+    deferred.track("one", { runId: runA, held: true, state: "a", notifiable: true, now: 0 });
+    deferred.track("one", { runId: runB, held: false, state: "b", notifiable: true, now: 0 });
+    deferred.track("two", { runId: runA, held: true, state: "a", notifiable: true, now: 0 });
+    deferred.track("two", { runId: runB, held: false, state: "b", notifiable: true, now: 0 });
     deferred.retain(new Set(["two"]));
     expect(stopped).toEqual([runA]);
     deferred.clear();
     expect(stopped).toEqual([runA, runA]);
+  });
+  // C2-2: while the snapshot is stale the completion stays, and is told on the fresh one.
+  it("keeps a completion the coordinator cannot tell yet and tells it on recheck", () => {
+    const { deferred, notify, tell, setReady } = deferredHarness();
+    deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-done",
+      notifiable: true,
+      now: 0,
+    });
+    deferred.track("thread", { runId: runB, held: false, state: "b", notifiable: true, now: 0 });
+    setReady(false);
+    tell(runA, { kind: "visible", runId: runA });
+    expect(notify).toHaveBeenCalledTimes(1);
+    setReady(true);
+    deferred.recheck();
+    expect(notify).toHaveBeenCalledTimes(2);
+    deferred.recheck();
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  // C2-4: the run's end is read until the deadline counted from when it was first held.
+  it("watches a run from when its completion was first held", () => {
+    const { deferred, heldSince } = deferredHarness();
+    deferred.track("thread", { runId: runA, held: true, state: "a", notifiable: true, now: 100 });
+    deferred.track("thread", { runId: runA, held: true, state: "a", notifiable: true, now: 900 });
+    deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b",
+      notifiable: true,
+      now: 3_000,
+    });
+    expect(heldSince.get(runA)).toBe(100);
   });
 });

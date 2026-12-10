@@ -158,16 +158,28 @@ is unchanged, so the Android push the server sends still arrives.
   `trim()`, and one pair of backticks around it is allowed (`` `[[nic-nowego]]` ``), because models
   often wrap a token in inline code. Nothing else matches: other text before or after it, a fenced
   code block, the marker twice or in another case (`isQuietRoutineEmptyReply`).
+- The rule is an allow-list: a run is empty only when every entry besides its prompt is of a kind
+  known to show nothing. Those are: the main agent's answers that are the marker or blank; any
+  entry of a subagent (under a `subagent` node); and work entries of the types in
+  `QUIET_ROUTINE_WORK_ITEM_TYPES` (`reasoning`, `command_execution`, `file_change`, `file_search`,
+  `web_search`, `dynamic_tool`, `subagent`, `checkpoint`), except a `dynamic_tool` whose output the
+  timeline shows inline (an HTML render, an MCP app, a viewed image, a message sent to the user, a
+  delegated task; `showsToolOutput`). Every other entry (a `system_notice`, a question card, an
+  approval, an error, a notification, a plan, a handoff, any type added later) makes the run visible.
+  The same classifier (`quietRoutineEmptyRunIds`) decides both the notification and the folding,
+  in both clients.
 - Anything else is a visible run: any other answer of the main agent (one is enough), any other
   message in the run (a steer, which keeps the `runId`, or a system message), a failure, an
   interruption, a stopped run, a question or an approval it waits on. Every doubt resolves to
-  visible.
+  visible. An entry whose text the client does not hold (paged out, or a message still streaming)
+  leaves the run unknown, never empty.
 - Whose answer it is comes from the run's nodes, not from message order: an answer belongs to the
   main agent when its node's root is the root of one of the run's attempts (so a steering or retry
   restart counts too); answers under a `subagent` node are left out. This covers Claude and ACP
   (the answer node is the root's child) and Codex (deeper, under a tool call). An answer whose node
   is unknown counts as visible. ACP's echo of the prompt is swallowed by its adapter, so a `user`
-  message inside the run really is another message.
+  message inside the run really is another message. Known limitation: should an ACP agent echo the
+  prompt under another message id, the echo counts as another message and the run shows.
 - The `AGENTS.md` template of Add bot tells new bots both rules (section „Ciche rutyny”).
 
 **Bot strip and web notifications** (bot threads only; `isBotOwnThread`):
@@ -182,24 +194,33 @@ is unchanged, so the Android push the server sends still arrives.
   its start needs no read at its end.
 - While a run is being told, the strip keeps its previous dot and the notification waits. After
   `QUIET_ROUTINE_RESOLVE_TIMEOUT_MS` (4 s), or when the read fails, the run counts as visible.
+- A steer shows the run at once: when the shell's `latestUserMessageAt` moves past the run's
+  `requestedAt`, a remembered quiet verdict is dropped and the run counts as visible without another
+  read (a routine's own prompt is stamped with `requestedAt`, so it never looks like a steer).
 - A quiet run shows as the last visible run before it (`previousVisibleRun`): no working dot while
   it runs, no finished dot after it, and an earlier unseen finish still lights. Waiting on the user
   always shows. When the loaded history is cut off (a gap in run ordinals, or no run 1), the
   resolver uses the last visible run it remembers (`lastVisibleRun`); with nothing remembered the
   view says `previousKnown: false` and the shell shows as it is, so a cut-off history never clears
-  a dot. Only the notification stays silent.
+  a dot. Only the notification stays silent. A run whose prompt or answer is paged out is told
+  `unknown` and read as a cut-off history: it never becomes `lastVisibleRun`.
 - `ThreadNotificationCoordinator` holds a bot's completion until it is told and passes an empty
   quiet run to the gate as `quiet`, so it neither toasts nor plays a sound. A held completion still
   reports its time (`routineCompletion`), so a thread first seen with a held completion records it
   as seen and is not notified again once told. A completion still held when the thread's next run
   starts is kept by run (`createDeferredRoutineCompletions`): its own end is watched through
   `runEndViewAtom`, a visible end notifies (unless the thread is archived or snoozed by then), a
-  quiet one is dropped. A completion first seen held, or seen while silenced, never notifies.
+  quiet one is dropped. The end's 4 s deadline counts from when the completion was first held. A
+  deferred end goes through the same gate (`observePast`): one woken by background work is dropped,
+  as the gate drops it once the thread's completion moves on; and while the environment reconnects
+  it waits and is told on the next fresh snapshot (`recheck`). A completion first seen held, or
+  seen while silenced, never notifies.
 
 **Open thread** (web and Android): empty quiet runs fold into one row, „Quiet routine run: nothing
 new”, and neighbouring empty runs share it („3 quiet routine runs: nothing new”). Anything between
-two such runs starts a new row. Only runs whose status is `completed` fold (web: the `runs` prop of
-`MessagesTimeline`; Android: `completedRunIdsAtom`), and the running run never folds. The row takes
+two such runs starts a new row. Only runs the classifier lists as empty fold (web:
+`useQuietRoutineRunIds` over `ChatView`'s thread structure; Android: `quietRunIdsAtom`), so a
+running run, or one with any entry not on the allow-list above, never folds. The row takes
 the place of the first run's prompt (its anchor), found by entry order, not by time, so runs with
 equal timestamps keep their order. Tapping the row expands the runs in place; it uses the same
 expanded-run set as upstream's turn folds, and the scroll anchor is the row's own id
@@ -209,12 +230,12 @@ scheduled prompts carrying the tag can fold.
 New files:
 
 - `packages/client-runtime/src/state/quietRoutine.ts`, `quietRoutine.test.ts`: the contract, the
-  run classification, the on-demand atoms (`viewAtom`, `runEndViewAtom`, `completedRunIdsAtom`),
+  run classification, the on-demand atoms (`viewAtom`, `runEndViewAtom`, `quietRunIdsAtom`),
   the notification decision and the open-thread folding (`foldQuietRoutineEntries`,
   `placeQuietRoutineFolds`).
 - `apps/web/src/components/chat/quietRoutineTimeline.ts`, `quietRoutineTimeline.test.ts`: the web
   timeline's fold rows (`turn-fold` rows with id `turn-fold:quiet:<runId>`) and the stable set of
-  completed runs.
+  empty quiet runs.
 - `apps/web/src/components/quietRoutineNotifications.ts`, `quietRoutineNotifications.test.ts`: how
   a held completion reaches the gate, and held completions kept by run.
 - `apps/mobile/src/lib/quietRoutineFeed.ts`, `quietRoutineFeed.test.ts`: the Android feed's fold
@@ -222,17 +243,20 @@ New files:
 
 Upstream files touched (all marked `// Fork:`):
 
-| File                                                             | Lines     | Why                                                                                                                                                                  |
-| ---------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src/state/threads.ts`                                  | +6        | One import and the `quietRoutine` atoms built on the thread shell and details atoms.                                                                                 |
-| `apps/mobile/src/state/threads.ts`                               | +6        | The same for Android.                                                                                                                                                |
-| `apps/web/src/components/ThreadNotificationCoordinator.tsx`      | +84 / −6  | Watches each bot thread's quiet routine view, holds a completion while it is told, marks an empty quiet run `quiet` for the gate, and keeps held completions by run. |
-| `apps/web/src/components/chat/MessagesTimeline.logic.ts`         | +10 / −1  | One import, the `quietRoutineCompletedRunIds` input; `deriveMessagesTimelineRowsWithState` builds rows through `deriveQuietRoutineTimelineRows`.                     |
-| `apps/web/src/components/chat/MessagesTimeline.tsx`              | +11 / −4  | `runs` carries `status`; passes the completed runs to the row derivation; a turn fold's toggle anchors on the clicked row's id.                                      |
-| `apps/web/src/components/chat/timelineRowContext.ts`             | +2 / −1   | `onToggleTurnFold` takes the row's id as an optional anchor.                                                                                                         |
-| `apps/web/src/components/chat/MessagesTimeline.browser.test.tsx` | +33       | One test: a quiet fold's toggle anchors on its own row.                                                                                                              |
-| `apps/mobile/src/features/threads/ThreadFeed.tsx`                | +38 / −16 | Imports; `useThreadFeedPresentation` presents the feed through `presentQuietRoutineFeed` with the completed runs; a run fold's toggle anchors on the row's id.       |
-| `packages/client-runtime/package.json`                           | +4        | Export entry for `./state/quiet-routine`.                                                                                                                            |
+| File                                                                  | Lines     | Why                                                                                                                                                                  |
+| --------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src/state/threads.ts`                                       | +6        | One import and the `quietRoutine` atoms built on the thread shell and details atoms.                                                                                 |
+| `apps/mobile/src/state/threads.ts`                                    | +6        | The same for Android.                                                                                                                                                |
+| `apps/web/src/components/ThreadNotificationCoordinator.tsx`           | +91 / −6  | Watches each bot thread's quiet routine view, holds a completion while it is told, marks an empty quiet run `quiet` for the gate, and keeps held completions by run. |
+| `apps/web/src/components/ThreadNotificationCoordinator.logic.ts`      | +10       | `observePast`: the gate tells a deferred completion, dropping one woken by background work.                                                                          |
+| `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts` | +23       | Two tests of `observePast`.                                                                                                                                          |
+| `apps/web/src/components/ChatView.tsx`                                | +5        | One import; lists the empty quiet runs from the thread structure and passes them to `MessagesTimeline`.                                                              |
+| `apps/web/src/components/chat/MessagesTimeline.logic.ts`              | +10 / −1  | One import, the `quietRoutineRunIds` input; `deriveMessagesTimelineRowsWithState` builds rows through `deriveQuietRoutineTimelineRows`.                              |
+| `apps/web/src/components/chat/MessagesTimeline.tsx`                   | +9 / −3   | The `quietRoutineRunIds` prop, passed to the row derivation; a turn fold's toggle anchors on the clicked row's id.                                                   |
+| `apps/web/src/components/chat/timelineRowContext.ts`                  | +2 / −1   | `onToggleTurnFold` takes the row's id as an optional anchor.                                                                                                         |
+| `apps/web/src/components/chat/MessagesTimeline.browser.test.tsx`      | +22       | One test: a quiet fold's toggle anchors on its own row.                                                                                                              |
+| `apps/mobile/src/features/threads/ThreadFeed.tsx`                     | +38 / −16 | Imports; `useThreadFeedPresentation` presents the feed through `presentQuietRoutineFeed` with the empty quiet runs; a run fold's toggle anchors on the row's id.     |
+| `packages/client-runtime/package.json`                                | +4        | Export entry for `./state/quiet-routine`.                                                                                                                            |
 
 The fork's own `BotStrip.tsx` files (web and Android) and the template in `bots.ts` changed too.
 

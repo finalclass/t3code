@@ -111,6 +111,16 @@ export function createThreadNotificationGate<Key>(
       handled.set(key, at);
       notify(key, "completion");
     },
+    /**
+     * Fork: a held completion of a run the thread has moved past, told visible (FORK.md, "Quiet
+     * routine runs"). A wake's completion is dropped, as the grace drops it once another run
+     * shows; any other notifies once, then counts as handled.
+     */
+    observePast(key: Key, completedAt: number, backgroundWake: boolean): void {
+      if (backgroundWake) return;
+      if (completedAt > (handled.get(key) ?? -Infinity)) handled.set(key, completedAt);
+      notify(key, "completion");
+    },
     /** Stops grace timers while the snapshot is stale; the next observation restarts or drops them. */
     pause(): void {
       for (const [key, { at, timer }] of releases) {

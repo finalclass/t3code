@@ -368,8 +368,11 @@ export function startThreadNotifications(
         held: state.routine === "hold" && state.completedAt !== null,
         state,
         notifiable: prior !== undefined && !options.archived && !options.quiet && !options.snoozed,
+        now,
       });
     }
+    // Fork: completions kept back while the snapshot was stale are told on the fresh one.
+    entry.deferred.recheck();
   };
 
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
@@ -380,16 +383,20 @@ export function startThreadNotifications(
       routineWatches: new Map(),
       reobserve: () => {},
       deferred: createDeferredRoutineCompletions<ThreadId, NotificationState>({
-        watch: (threadId, runId, onChange) => {
-          const atom = quietRoutine.runEndViewAtom({ environmentId, threadId }, runId);
+        watch: (threadId, runId, heldSince, onChange) => {
+          const atom = quietRoutine.runEndViewAtom({ environmentId, threadId }, runId, heldSince);
           const stop = registry.subscribe(atom, onChange);
           return { read: () => registry.get(atom), stop };
         },
+        // Kept back while the snapshot is stale; told by the gate on the fresh one (C2-2, C2-3).
         notify: (threadId, held) => {
+          if (entry.reconnecting) return false;
           const current = entry.previous.get(threadId);
-          if (current === undefined || current.thread.archivedAt !== null) return;
-          if (isSnoozedForNotification(current.thread, held.completedAt, Date.now())) return;
-          present(environmentId, held, "completion");
+          if (current === undefined || current.thread.archivedAt !== null) return true;
+          if (held.completedAt === null) return true;
+          if (isSnoozedForNotification(current.thread, held.completedAt, Date.now())) return true;
+          entry.gate.observePast(threadId, held.completedAt, held.backgroundWake);
+          return true;
         },
       }),
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {

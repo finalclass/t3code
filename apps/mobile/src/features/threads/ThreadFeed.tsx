@@ -2991,9 +2991,9 @@ function useThreadFeedPresentation(
   const [feedCache] = useState(createThreadFeedCache);
   const messages = useMessages();
   const locale = useLocale();
-  // Fork: only the thread's completed quiet routine runs fold; see FORK.md.
-  const completedRunIds = useAtomValue(
-    quietRoutine.completedRunIdsAtom({
+  // Fork: only the classifier's empty quiet routine runs fold; see FORK.md.
+  const quietRunIds = useAtomValue(
+    quietRoutine.quietRunIdsAtom({
       environmentId: props.environmentId,
       threadId: props.threadId,
     }),
@@ -3004,7 +3004,7 @@ function useThreadFeedPresentation(
       props.feed,
       props.latestRun,
       expandedTurnIds,
-      completedRunIds,
+      quietRunIds,
       (feed) =>
         deriveThreadFeedPresentation(
           feed,

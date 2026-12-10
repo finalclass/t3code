@@ -4,6 +4,7 @@ import type { RunId } from "@t3tools/contracts";
 import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,
+  quietRoutineEmptyRunIds,
 } from "@t3tools/client-runtime/state/quiet-routine";
 import { msg } from "gt-react";
 import { useState } from "react";
@@ -16,7 +17,7 @@ interface QuietRoutineRowsInput {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly expandedRunIds?: ReadonlySet<RunId>;
   readonly runningRunId?: RunId | null;
-  readonly quietRoutineCompletedRunIds?: ReadonlySet<RunId>;
+  readonly quietRoutineRunIds?: ReadonlySet<RunId> | undefined;
 }
 
 const NO_RUN_IDS: ReadonlySet<RunId> = new Set();
@@ -38,7 +39,7 @@ function entryRunId(entry: TimelineEntry): RunId | null {
 
 /**
  * Builds the rows with collapsed quiet routine runs left out but for each fold's anchor, then puts
- * one row per fold at its anchor's row. Only runs in `quietRoutineCompletedRunIds` fold.
+ * one row per fold at its anchor's row. Only runs in `quietRoutineRunIds` fold.
  */
 export function deriveQuietRoutineTimelineRows<Input extends QuietRoutineRowsInput>(
   input: Input,
@@ -50,7 +51,7 @@ export function deriveQuietRoutineTimelineRows<Input extends QuietRoutineRowsInp
     runIdOf: entryRunId,
     messageOf: (entry) => (entry.kind === "message" ? entry.message : null),
     activeRunId: input.runningRunId ?? null,
-    completedRunIds: input.quietRoutineCompletedRunIds ?? NO_RUN_IDS,
+    quietRunIds: input.quietRoutineRunIds ?? NO_RUN_IDS,
     expandedRunIds: input.expandedRunIds,
   });
   if (folds.length === 0) return deriveRows(input);
@@ -73,33 +74,29 @@ export function deriveQuietRoutineTimelineRows<Input extends QuietRoutineRowsInp
   );
 }
 
-interface RunWithStatus {
-  readonly id: RunId;
-  readonly status?: string;
-}
+type QuietRoutineProjection = Parameters<typeof quietRoutineEmptyRunIds>[0];
 
-/** The runs that completed, as `previous` when the set is the same, so rows derive again only on change. */
-export function quietRoutineCompletedRunIds(
-  runs: ReadonlyArray<RunWithStatus>,
+/** The projection's empty quiet runs, as `previous` when the set is the same, so rows derive again only on change. */
+export function stableQuietRoutineRunIds(
+  projection: QuietRoutineProjection | null,
   previous: ReadonlySet<RunId>,
 ): ReadonlySet<RunId> {
-  const ids = new Set<RunId>();
-  for (const run of runs) if (run.status === "completed") ids.add(run.id);
+  const ids = projection === null ? NO_RUN_IDS : quietRoutineEmptyRunIds(projection);
   if (ids.size !== previous.size) return ids.size === 0 ? NO_RUN_IDS : ids;
   for (const id of ids) if (!previous.has(id)) return ids;
   return previous;
 }
 
-/** The thread's completed runs from its projection's runs; only these quiet runs fold. */
-export function useQuietRoutineCompletedRunIds(
-  runs: ReadonlyArray<RunWithStatus>,
+/** The open thread's quiet runs that found nothing, by the same classifier as the dot and alerts. */
+export function useQuietRoutineRunIds(
+  projection: QuietRoutineProjection | null,
 ): ReadonlySet<RunId> {
   const [state, setState] = useState<{
-    readonly source: ReadonlyArray<RunWithStatus> | null;
+    readonly source: QuietRoutineProjection | null | undefined;
     readonly value: ReadonlySet<RunId>;
-  }>({ source: null, value: NO_RUN_IDS });
-  if (state.source === runs) return state.value;
-  const value = quietRoutineCompletedRunIds(runs, state.value);
-  setState({ source: runs, value });
+  }>({ source: undefined, value: NO_RUN_IDS });
+  if (state.source === projection) return state.value;
+  const value = stableQuietRoutineRunIds(projection, state.value);
+  setState({ source: projection, value });
   return value;
 }

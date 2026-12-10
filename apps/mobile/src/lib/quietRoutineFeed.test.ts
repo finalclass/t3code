@@ -1,4 +1,5 @@
 // Fork: quiet routine folds in the open thread; see FORK.md.
+import { isQuietRoutineEmptyReply } from "@t3tools/client-runtime/state/quiet-routine";
 import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -53,10 +54,16 @@ function userTurn(n: number): ThreadFeedEntry[] {
   ];
 }
 
-function allRunIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<RunId> {
+// Stands in for the classifier, which client-runtime tests: runs replying with the marker alone.
+function emptyRunIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<RunId> {
   return new Set(
     feed.flatMap((entry) =>
-      entry.type === "message" && entry.message.runId ? [entry.message.runId] : [],
+      entry.type === "message" &&
+      entry.message.role === "assistant" &&
+      entry.message.runId &&
+      isQuietRoutineEmptyReply(entry.message.text)
+        ? [entry.message.runId]
+        : [],
     ),
   );
 }
@@ -64,9 +71,9 @@ function allRunIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<RunId> {
 function present(
   feed: ThreadFeedEntry[],
   expanded: ReadonlySet<RunId> = new Set(),
-  completed: ReadonlySet<RunId> = allRunIds(feed),
+  quiet: ReadonlySet<RunId> = emptyRunIds(feed),
 ) {
-  return presentQuietRoutineFeed(feed, null, expanded, completed, (shown) =>
+  return presentQuietRoutineFeed(feed, null, expanded, quiet, (shown) =>
     deriveThreadFeedPresentation(shown, null, expanded),
   )
     .filter((entry) => entry.type === "message" || entry.type === "run-fold")
@@ -99,8 +106,8 @@ describe("presentQuietRoutineFeed", () => {
     ]);
   });
 
-  // C1-2: a run whose completion the thread does not confirm stays as it is.
-  it("folds only runs the thread shows as completed", () => {
+  // C2-1: the classifier decides which runs fold; the feed folds those and nothing else.
+  it("folds only the runs the classifier lists", () => {
     const feed = [...routine(1, EMPTY), ...routine(2, EMPTY)];
     expect(present(feed, new Set(), new Set([RunId.make("run:2")]))).toEqual([
       "scheduled-task-message:1",
@@ -113,18 +120,6 @@ describe("presentQuietRoutineFeed", () => {
       "scheduled-task-message:2",
       "reply:2",
     ]);
-  });
-
-  // C1-1 and C1-3: another reply with words, or a steer, keeps the run in the feed.
-  it("shows a run with a reply besides the marker or a steer", () => {
-    const runId = RunId.make("run:1");
-    const spoke = routine(1, EMPTY);
-    spoke.splice(1, 0, message("reply:1:first", "assistant", "Sprawdzam.", runId, false));
-    // The run's own fold may hide its first reply; no quiet fold may hide the run.
-    expect(present(spoke).some((row) => /quiet routine/i.test(row))).toBe(false);
-    const steered = routine(1, EMPTY);
-    steered.splice(1, 0, message("steer:1", "user", "Sprawdź też spam.", runId, false));
-    expect(present(steered).some((row) => /quiet routine/i.test(row))).toBe(false);
   });
 
   // C1-9: entries sharing one timestamp keep their order around the fold.

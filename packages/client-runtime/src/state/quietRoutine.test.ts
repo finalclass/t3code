@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2TurnItem,
   ProjectId,
   RunId,
   ScheduledTaskId,
@@ -14,7 +15,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { botFiles } from "./bots.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -139,15 +140,86 @@ function attempt(ordinal: number, attemptOrdinal: number, rootNodeId: string) {
   } as unknown as OrchestrationV2RunAttempt;
 }
 
-/** A projection holding just what the classifier reads. */
+/** A turn item of any kind, in a run; `fields` sets its kind and the rest. */
+function item(
+  id: string,
+  runId: RunId | null,
+  fields: Record<string, unknown> & { readonly type: OrchestrationV2TurnItem["type"] },
+): OrchestrationV2TurnItem {
+  return {
+    id,
+    threadId: ThreadId.make("thread-1"),
+    runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed",
+    title: null,
+    startedAt: at(0),
+    completedAt: at(0),
+    updatedAt: at(0),
+    ...fields,
+  } as unknown as OrchestrationV2TurnItem;
+}
+
+/** The turn item a message shows as: a prompt goes in the run whose prompt it is. */
+function itemOf(
+  message: OrchestrationV2ConversationMessage,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): OrchestrationV2TurnItem {
+  const runId = message.runId ?? runs.find((run) => run.userMessageId === message.id)?.id ?? null;
+  const common = { nodeId: message.nodeId, messageId: message.id, text: message.text };
+  if (message.role === "assistant") {
+    return item(`item-${message.id}`, runId, {
+      ...common,
+      type: "assistant_message",
+      streaming: message.streaming,
+    });
+  }
+  if (message.role === "system") {
+    return item(`item-${message.id}`, runId, { type: "system_notice", message: message.text });
+  }
+  return item(`item-${message.id}`, runId, {
+    ...common,
+    type: "user_message",
+    inputIntent: "turn_start",
+    attachments: [],
+    ...(message.scheduledTaskId === undefined ? {} : { scheduledTaskId: message.scheduledTaskId }),
+  });
+}
+
+/**
+ * A projection holding just what the classifier reads: each message as its turn item, then
+ * `items`. `turnItems` replaces the items made from messages, as a bounded projection's window.
+ */
 function projection(fields: {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly items?: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
 }) {
-  return { attempts: [], nodes: [], ...fields };
+  const { items = [], turnItems, ...rest } = fields;
+  return {
+    attempts: [],
+    nodes: [],
+    ...rest,
+    turnItems: turnItems ?? [
+      ...fields.messages.map((message) => itemOf(message, fields.runs)),
+      ...items,
+    ],
+  };
 }
+
+const FIXED_NOW = 1_800_000_000_000;
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("the contract", () => {
   it("is what the bot template tells a new bot", () => {
@@ -398,6 +470,120 @@ describe("classifyQuietRoutineRun", () => {
     expect(classifyQuietRoutineRun(streaming, run1)).toBe("unknown");
   });
 
+  // C2-1: a run is empty only when every item besides the prompt is listed as harmless.
+  describe("takes a run as empty only when all its items are harmless", () => {
+    const withItems = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      classifyQuietRoutineRun(
+        projection({
+          runs: [run(1, "completed")],
+          messages: [quietPrompt(1), reply(1, QUIET_ROUTINE_EMPTY_REPLY)],
+          items,
+        }),
+        run1,
+      );
+    const tool = (id: string, fields: Record<string, unknown>) =>
+      item(id, run1, { type: "dynamic_tool", toolName: "read_mail", input: {}, ...fields });
+
+    it("folds a run of work that shows nothing", () => {
+      expect(
+        withItems([
+          item("reasoning", run1, { type: "reasoning", text: "Sprawdzam." }),
+          item("command", run1, { type: "command_execution", command: "ls", output: "" }),
+          item("search", run1, { type: "web_search", query: "poczta" }),
+          tool("tool", { output: { content: [{ type: "text", text: "0 nowych" }] } }),
+          item("checkpoint", run1, { type: "checkpoint" }),
+        ]),
+      ).toBe("quiet-empty");
+    });
+
+    it("shows a provider's notice, a question, an error or any other kind", () => {
+      for (const type of [
+        "system_notice",
+        "user_input_request",
+        "approval_request",
+        "error",
+        "notification",
+        "proposed_plan",
+        "secret_request",
+        "handoff",
+      ] as const) {
+        expect(withItems([item(type, run1, { type, message: "Uwaga." })]), type).toBe("visible");
+      }
+    });
+
+    it("shows a tool whose output the timeline shows inline", () => {
+      expect(
+        withItems([tool("sent", { toolName: "send_to_user", input: { message: "Hej" } })]),
+      ).toBe("visible");
+      expect(withItems([tool("html", { output: { htmlRender: { html: "<p>" } } })])).toBe(
+        "visible",
+      );
+      expect(withItems([tool("image", { viewedImagePath: "/tmp/a.png" })])).toBe("visible");
+    });
+
+    it("reads an omitted reply from its message, and waits when the message is not there", () => {
+      const omitted = item("reply", run1, {
+        type: "assistant_message",
+        nodeId: NodeId.make("node-1"),
+        messageId: MessageId.make("reply-long"),
+        text: "",
+        textOmitted: true,
+        streaming: false,
+      });
+      const window = (messages: ReadonlyArray<OrchestrationV2ConversationMessage>) =>
+        classifyQuietRoutineRun(
+          projection({
+            runs: [run(1, "completed")],
+            messages,
+            turnItems: [itemOf(quietPrompt(1), [run(1, "completed")]), omitted],
+          }),
+          run1,
+        );
+      expect(
+        window([quietPrompt(1), reply(1, "Przyszedł mail.", { id: MessageId.make("reply-long") })]),
+      ).toBe("visible");
+      expect(
+        window([
+          quietPrompt(1),
+          reply(1, QUIET_ROUTINE_EMPTY_REPLY, { id: MessageId.make("reply-long") }),
+        ]),
+      ).toBe("quiet-empty");
+      expect(window([quietPrompt(1)])).toBe("unknown");
+      // A thread structure leaves a streaming message's text stale.
+      expect(
+        window([
+          quietPrompt(1),
+          reply(1, QUIET_ROUTINE_EMPTY_REPLY, {
+            id: MessageId.make("reply-long"),
+            streaming: true,
+          }),
+        ]),
+      ).toBe("unknown");
+    });
+
+    // The web's quiet projection keeps a reply's text only in its message.
+    it("reads a reply without its text, as the web's thread structure holds it", () => {
+      const runs = [run(1, "completed")];
+      const structure = (text: string) => {
+        const { text: _text, ...bare } = itemOf(
+          reply(1, text, { id: MessageId.make("r") }),
+          runs,
+        ) as {
+          readonly text: string;
+        };
+        return projection({
+          runs,
+          messages: [quietPrompt(1), reply(1, text, { id: MessageId.make("r") })],
+          turnItems: [itemOf(quietPrompt(1), runs), bare as unknown as OrchestrationV2TurnItem],
+        });
+      };
+      expect(classifyQuietRoutineRun(structure(QUIET_ROUTINE_EMPTY_REPLY), run1)).toBe(
+        "quiet-empty",
+      );
+      expect(classifyQuietRoutineRun(structure("Nowy mail."), run1)).toBe("visible");
+    });
+  });
+
   it("tells a running quiet run and a user's run", () => {
     expect(
       classifyQuietRoutineRun(
@@ -411,10 +597,10 @@ describe("classifyQuietRoutineRun", () => {
         run1,
       ),
     ).toBe("visible");
-    // A prompt paged out of the projection is never taken for quiet.
+    // A prompt paged out of the projection leaves the run unknown, never quiet (C1-5).
     expect(
       classifyQuietRoutineRun(projection({ runs: [run(1, "running")], messages: [] }), run1),
-    ).toBe("visible");
+    ).toBe("unknown");
   });
 });
 
@@ -472,6 +658,41 @@ describe("previousVisibleRun", () => {
     });
     expect(previousVisibleRun(gap, RunId.make("run-4"))).toEqual({ kind: "truncated" });
   });
+  // C1-5: a bounded projection holds every run but only the window's messages and items.
+  it("reads a run whose prompt or reply is paged out as truncated", () => {
+    const runs = [run(1, "completed"), run(2, "completed"), run(3, "running")];
+    const windowed = (messages: ReadonlyArray<OrchestrationV2ConversationMessage>) =>
+      projection({
+        runs,
+        messages,
+        turnItems: messages.map((candidate) => itemOf(candidate, runs)),
+      });
+    // Run 2's prompt fell out of the window, its reply did not.
+    expect(
+      previousVisibleRun(
+        windowed([reply(2, QUIET_ROUTINE_EMPTY_REPLY), quietPrompt(3)]),
+        RunId.make("run-3"),
+      ),
+    ).toEqual({ kind: "truncated" });
+    // Run 2's reply body was left out of the window's messages.
+    const promptOnly = projection({
+      runs,
+      messages: [quietPrompt(2), quietPrompt(3)],
+      turnItems: [
+        itemOf(quietPrompt(2), runs),
+        item("reply-2", RunId.make("run-2"), {
+          type: "assistant_message",
+          nodeId: NodeId.make("node-2"),
+          messageId: MessageId.make("reply-2-long"),
+          text: "",
+          textOmitted: true,
+          streaming: false,
+        }),
+        itemOf(quietPrompt(3), runs),
+      ],
+    });
+    expect(previousVisibleRun(promptOnly, RunId.make("run-3"))).toEqual({ kind: "truncated" });
+  });
 });
 
 const latestRun = (status: OrchestrationV2Run["status"], completedAt: string | null = null) => ({
@@ -500,6 +721,7 @@ describe("quietRoutineNeed", () => {
       runId: RunId.make("run-2"),
       phase: "start",
       run: needShell.latestRun,
+      userMessageAt: iso(4),
     });
     const ended = latestRun("completed", iso(5));
     expect(quietRoutineNeed({ ...needShell, latestRun: ended })).toEqual({
@@ -507,6 +729,7 @@ describe("quietRoutineNeed", () => {
       runId: RunId.make("run-2"),
       phase: "end",
       run: ended,
+      userMessageAt: iso(4),
     });
   });
 
@@ -549,8 +772,9 @@ describe("stepQuietRoutine", () => {
     runId: RunId.make("run-2"),
     phase: "start",
     run: shellRun,
+    userMessageAt: iso(4),
   } as const;
-  const end = { kind: "resolve", runId: RunId.make("run-2"), phase: "end", run: shellRun } as const;
+  const end = { ...start, phase: "end" } as const;
   const quietRunning = {
     kind: "ready",
     projection: projection({
@@ -627,6 +851,35 @@ describe("stepQuietRoutine", () => {
     } as const;
     const ended = stepQuietRoutine({ memo: started.memo, need: end, snapshot: spoke, now: 100 });
     expect(ended).toMatchObject({ read: false, view: { kind: "visible" } });
+  });
+
+  // C1-3: a steer after the run was told quiet shows it at once, without reading again.
+  it("shows a quiet run as soon as the user writes into it", () => {
+    const started = stepQuietRoutine({ memo: null, need: start, snapshot: quietRunning, now: 0 });
+    expect(started.view).toMatchObject({ kind: "quiet", settled: true });
+    const same = stepQuietRoutine({ memo: started.memo, need: start, snapshot: null, now: 10 });
+    expect(same).toMatchObject({ read: false, view: { kind: "quiet" } });
+    const steered = { ...start, userMessageAt: iso(5) } as const;
+    const step = stepQuietRoutine({ memo: started.memo, need: steered, snapshot: null, now: 20 });
+    expect(step).toMatchObject({ read: false, view: { kind: "visible" } });
+    const ended = stepQuietRoutine({
+      memo: step.memo,
+      need: { ...steered, phase: "end" },
+      snapshot: quietDone,
+      now: 30,
+    });
+    expect(ended).toMatchObject({ read: false, view: { kind: "visible" } });
+    // An end told quiet turns visible the same way.
+    const quietEnd = stepQuietRoutine({ memo: null, need: end, snapshot: quietDone, now: 0 });
+    expect(quietEnd.view).toMatchObject({ kind: "quiet", settled: true });
+    expect(
+      stepQuietRoutine({
+        memo: quietEnd.memo,
+        need: { ...end, userMessageAt: iso(6) },
+        snapshot: null,
+        now: 10,
+      }).view.kind,
+    ).toBe("visible");
   });
 
   // C1-5: with history cut off, the run hides behind the last run the shell showed, or not at all.
@@ -837,18 +1090,42 @@ describe("createQuietRoutineAtoms", () => {
       threadStateAtom: () => stateAtom,
     });
     const registry = AtomRegistry.make();
-    expect(registry.get(atoms.runEndViewAtom(ref, RunId.make("run-1")))).toMatchObject({
+    vi.useFakeTimers({ now: FIXED_NOW });
+    const now = FIXED_NOW;
+    expect(registry.get(atoms.runEndViewAtom(ref, RunId.make("run-1"), now))).toMatchObject({
       kind: "quiet",
       runId: RunId.make("run-1"),
       settled: true,
     });
-    expect(registry.get(atoms.runEndViewAtom(ref, RunId.make("run-2")))).toEqual({
+    expect(registry.get(atoms.runEndViewAtom(ref, RunId.make("run-2"), now))).toEqual({
       kind: "visible",
       runId: RunId.make("run-2"),
     });
   });
 
-  it("lists the open thread's completed runs, keeping the set while it stays the same", () => {
+  // C2-4: the read keeps the deadline counted from when the notification was first held.
+  it("gives up on an earlier run's end by the deadline it was first held for", () => {
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(null);
+    const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(
+      AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE),
+    );
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => shellAtom,
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    const runId = RunId.make("run-1");
+    vi.useFakeTimers({ now: FIXED_NOW });
+    const now = FIXED_NOW;
+    expect(registry.get(atoms.runEndViewAtom(ref, runId, now)).kind).toBe("pending");
+    expect(registry.get(atoms.runEndViewAtom(ref, runId, now - 60_000))).toEqual({
+      kind: "visible",
+      runId,
+    });
+  });
+
+  // C2-1: the timeline folds exactly the runs the classifier takes as empty.
+  it("lists the open thread's empty quiet runs, keeping the set while it stays the same", () => {
     const shellAtom = Atom.make<EnvironmentThreadShell | null>(null);
     const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(
       AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE),
@@ -859,19 +1136,28 @@ describe("createQuietRoutineAtoms", () => {
     });
     const registry = AtomRegistry.make();
     const seen: Array<ReadonlySet<RunId>> = [];
-    const unsubscribe = registry.subscribe(
-      atoms.completedRunIdsAtom(ref),
-      (ids) => seen.push(ids),
-      {
-        immediate: true,
-      },
-    );
+    const unsubscribe = registry.subscribe(atoms.quietRunIdsAtom(ref), (ids) => seen.push(ids), {
+      immediate: true,
+    });
     expect(seen.at(-1)?.size).toBe(0);
-    const runs = [run(1, "completed"), run(2, "failed"), run(3, "running")];
-    registry.set(stateAtom, readyState(projection({ runs, messages: [] })));
+    const runs = [run(1, "completed"), run(2, "completed"), run(3, "failed"), run(4, "running")];
+    const messages = [
+      quietPrompt(1),
+      reply(1, QUIET_ROUTINE_EMPTY_REPLY),
+      quietPrompt(2),
+      reply(2, QUIET_ROUTINE_EMPTY_REPLY),
+      quietPrompt(3),
+      reply(3, QUIET_ROUTINE_EMPTY_REPLY),
+      quietPrompt(4),
+    ];
+    const notice = item("notice", RunId.make("run-2"), { type: "system_notice", message: "!" });
+    registry.set(stateAtom, readyState(projection({ runs, messages, items: [notice] })));
     expect([...seen.at(-1)!]).toEqual([RunId.make("run-1")]);
     const first = seen.at(-1);
-    registry.set(stateAtom, readyState(projection({ runs, messages: [userPrompt(1)] })));
+    registry.set(
+      stateAtom,
+      readyState(projection({ runs, messages: [...messages, userPrompt(5)], items: [notice] })),
+    );
     expect(seen.at(-1)).toBe(first);
     unsubscribe();
   });
@@ -900,7 +1186,7 @@ describe("createQuietRoutineAtoms", () => {
 
 describe("quietRoutineNotification", () => {
   const runId = RunId.make("run-2");
-  const end = { kind: "resolve", runId, phase: "end", run: null } as const;
+  const end = { kind: "resolve", runId, phase: "end", run: null, userMessageAt: null } as const;
   const quiet = (settled: boolean, id = runId) =>
     ({ kind: "quiet", runId: id, settled, previousKnown: true, previousVisibleRun: null }) as const;
 
@@ -922,9 +1208,7 @@ describe("quietRoutineNotification", () => {
     expect(quietRoutineNotification({ kind: "visible", runId, run: null }, quiet(true))).toBe(
       "show",
     );
-    expect(
-      quietRoutineNotification({ kind: "resolve", runId, phase: "start", run: null }, quiet(true)),
-    ).toBe("show");
+    expect(quietRoutineNotification({ ...end, phase: "start" }, quiet(true))).toBe("show");
   });
 });
 
@@ -981,14 +1265,23 @@ describe("foldQuietRoutineEntries", () => {
     ];
     return entries;
   };
-  const allRunIds = (entries: ReadonlyArray<Entry>) =>
-    new Set(entries.flatMap((entry) => (entry.runId === null ? [] : [entry.runId])));
+  // Stands in for the classifier: the runs that replied with the marker alone.
+  const emptyRunIds = (entries: ReadonlyArray<Entry>) =>
+    new Set(
+      entries.flatMap((entry) =>
+        entry.runId !== null &&
+        entry.message?.role === "assistant" &&
+        isQuietRoutineEmptyReply(entry.message.text)
+          ? [entry.runId]
+          : [],
+      ),
+    );
   const fold = (
     entries: ReadonlyArray<Entry>,
     options: {
       activeRunId?: RunId | null;
       expandedRunIds?: ReadonlySet<RunId>;
-      completedRunIds?: ReadonlySet<RunId>;
+      quietRunIds?: ReadonlySet<RunId>;
     } = {},
   ) =>
     foldQuietRoutineEntries(entries, {
@@ -996,7 +1289,7 @@ describe("foldQuietRoutineEntries", () => {
       runIdOf: (entry) => entry.runId,
       messageOf: (entry) => entry.message,
       activeRunId: options.activeRunId ?? null,
-      completedRunIds: options.completedRunIds ?? allRunIds(entries),
+      quietRunIds: options.quietRunIds ?? emptyRunIds(entries),
       expandedRunIds: options.expandedRunIds,
     });
 
@@ -1027,62 +1320,26 @@ describe("foldQuietRoutineEntries", () => {
     expect(result.folds[0]?.expanded).toBe(true);
   });
 
-  it("never folds a run that speaks, streams, is untagged or still runs", () => {
+  // C2-1: what a run holds is the classifier's to judge; the fold only trusts its list.
+  it("never folds an untagged run or one that still runs", () => {
     const entries = [
-      ...run(1, `${QUIET_ROUTINE_EMPTY_REPLY} i jeszcze coś`),
-      ...run(2, QUIET_ROUTINE_EMPTY_REPLY, { streaming: true }),
       ...run(3, QUIET_ROUTINE_EMPTY_REPLY, { quiet: false }),
       ...run(4, QUIET_ROUTINE_EMPTY_REPLY),
     ];
     const result = fold(entries, { activeRunId: RunId.make("run:4") });
     expect(result.folds).toEqual([]);
-    expect(result.entries).toBe(entries);
+    expect(result.entries).toEqual(entries);
   });
 
-  // C1-2: an ended run that did not complete, or whose status is not known, stays.
-  it("folds only runs known to have completed", () => {
+  it("folds only the runs the classifier lists", () => {
     const entries = [...run(1, QUIET_ROUTINE_EMPTY_REPLY), ...run(2, QUIET_ROUTINE_EMPTY_REPLY)];
-    const onlyFirst = fold(entries, { completedRunIds: new Set([RunId.make("run:1")]) });
+    const onlyFirst = fold(entries, { quietRunIds: new Set([RunId.make("run:1")]) });
     expect(onlyFirst.folds.map((candidate) => [...candidate.runIds])).toEqual([
       [RunId.make("run:1")],
     ]);
     expect(onlyFirst.entries).toEqual([entries[0], ...entries.slice(3)]);
-    const unknown = fold(entries, { completedRunIds: new Set() });
-    expect(unknown).toEqual({ entries, folds: [] });
-  });
-
-  // C1-1 and C1-3 on the timeline: any reply with words, or a steer, keeps the run.
-  it("never folds a run with another reply that speaks or a steer", () => {
-    const twoReplies = run(1, QUIET_ROUTINE_EMPTY_REPLY);
-    const runId = RunId.make("run:1");
-    twoReplies.splice(1, 0, {
-      id: "reply:1:first",
-      createdAt: twoReplies[0]!.createdAt,
-      runId,
-      message: {
-        id: "reply:1:first",
-        role: "assistant",
-        text: "Sprawdzam.",
-        runId,
-        streaming: false,
-      },
-    });
-    expect(fold(twoReplies).folds).toEqual([]);
-    const steered = run(2, QUIET_ROUTINE_EMPTY_REPLY);
-    const steerRunId = RunId.make("run:2");
-    steered.splice(1, 0, {
-      id: "steer:2",
-      createdAt: steered[0]!.createdAt,
-      runId: steerRunId,
-      message: {
-        id: "steer:2",
-        role: "user",
-        text: "Sprawdź też spam.",
-        runId: steerRunId,
-        streaming: false,
-      },
-    });
-    expect(fold(steered).folds).toEqual([]);
+    const none = fold(entries, { quietRunIds: new Set() });
+    expect(none).toEqual({ entries, folds: [] });
   });
 
   it("splits folds around anything else", () => {

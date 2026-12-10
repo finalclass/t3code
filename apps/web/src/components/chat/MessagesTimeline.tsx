@@ -10,7 +10,6 @@ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
-import { useQuietRoutineCompletedRunIds } from "./quietRoutineTimeline";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
@@ -326,8 +325,9 @@ interface MessagesTimelineProps {
   timestampFormat: TimestampFormat;
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
-  // Fork: a run's status tells which quiet routine runs may fold (FORK.md).
-  runs: ReadonlyArray<HandoffTimelineRun & { readonly status?: string }>;
+  runs: ReadonlyArray<HandoffTimelineRun>;
+  // Fork: the quiet routine runs that found nothing fold (FORK.md).
+  quietRoutineRunIds?: ReadonlySet<RunId>;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -431,6 +431,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  quietRoutineRunIds,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -764,8 +765,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
-  // Fork: only completed quiet routine runs fold; see FORK.md.
-  const quietRoutineCompletedRunIds = useQuietRoutineCompletedRunIds(runsProp);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,
@@ -785,7 +784,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
-    quietRoutineCompletedRunIds,
+    quietRoutineRunIds,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();

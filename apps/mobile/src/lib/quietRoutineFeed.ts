@@ -16,13 +16,13 @@ import {
 
 /**
  * Presents the feed with collapsed quiet routine runs left out but for each fold's anchor, then
- * puts one row per fold at its anchor's row. Only runs in `completedRunIds` fold.
+ * puts one row per fold at its anchor's row. Only runs in `quietRunIds` (the classifier's empty runs) fold.
  */
 export function presentQuietRoutineFeed(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
   expandedRunIds: ReadonlySet<RunId>,
-  completedRunIds: ReadonlySet<RunId>,
+  quietRunIds: ReadonlySet<RunId>,
   present: (feed: ReadonlyArray<ThreadFeedEntry>) => ThreadFeedEntry[],
   resolve: MessageResolver = m,
 ): ThreadFeedEntry[] {
@@ -31,7 +31,7 @@ export function presentQuietRoutineFeed(
     runIdOf: (entry) => (entry.type === "message" ? entry.message.runId : entry.runId),
     messageOf: (entry) => (entry.type === "message" ? entry.message : null),
     activeRunId: threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null,
-    completedRunIds,
+    quietRunIds,
     expandedRunIds,
   });
   if (folds.length === 0) return present(feed);

@@ -1,5 +1,7 @@
 // Fork: quiet routine folds in the open thread; see FORK.md.
+import { isQuietRoutineEmptyReply } from "@t3tools/client-runtime/state/quiet-routine";
 import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
@@ -8,7 +10,7 @@ import {
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
-import { quietRoutineCompletedRunIds } from "./quietRoutineTimeline";
+import { stableQuietRoutineRunIds } from "./quietRoutineTimeline";
 
 const TAG = "[[cicha-rutyna]]";
 const EMPTY = "[[nic-nowego]]";
@@ -61,10 +63,16 @@ function userTurn(n: number, reply: string): TimelineEntry[] {
   ];
 }
 
-function allRunIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<RunId> {
+// Stands in for the classifier, which client-runtime tests: runs replying with the marker alone.
+function emptyRunIds(entries: ReadonlyArray<TimelineEntry>): ReadonlySet<RunId> {
   return new Set(
     entries.flatMap((candidate) =>
-      candidate.kind === "message" && candidate.message.runId ? [candidate.message.runId] : [],
+      candidate.kind === "message" &&
+      candidate.message.role === "assistant" &&
+      candidate.message.runId &&
+      isQuietRoutineEmptyReply(candidate.message.text)
+        ? [candidate.message.runId]
+        : [],
     ),
   );
 }
@@ -74,7 +82,7 @@ function rows(
   extra: {
     expandedRunIds?: ReadonlySet<RunId>;
     runningRunId?: RunId | null;
-    quietRoutineCompletedRunIds?: ReadonlySet<RunId>;
+    quietRoutineRunIds?: ReadonlySet<RunId>;
   } = {},
 ): MessagesTimelineRow[] {
   return deriveMessagesTimelineRowsWithState({
@@ -82,7 +90,7 @@ function rows(
     isWorking: false,
     turnDiffSummaries: [],
     supportsConversationRollback: false,
-    quietRoutineCompletedRunIds: allRunIds(timelineEntries),
+    quietRoutineRunIds: emptyRunIds(timelineEntries),
     ...extra,
   }).rows;
 }
@@ -93,8 +101,6 @@ const describeRow = (row: MessagesTimelineRow) =>
     : row.kind === "message"
       ? `message:${row.message.id}`
       : row.kind;
-
-const isQuietFold = (row: MessagesTimelineRow) => row.id.startsWith("turn-fold:quiet:");
 
 describe("quiet routine folds", () => {
   it("folds neighbouring empty quiet runs into one row between visible turns", () => {
@@ -149,10 +155,10 @@ describe("quiet routine folds", () => {
     ]);
   });
 
-  // C1-2: a run whose completion the thread does not confirm stays as it is.
-  it("folds only runs the thread's runs show as completed", () => {
+  // C2-1: the classifier decides which runs fold; the timeline folds those and nothing else.
+  it("folds only the runs the classifier lists", () => {
     const entries = [...routine(1, EMPTY), ...routine(2, EMPTY)];
-    const shown = rows(entries, { quietRoutineCompletedRunIds: new Set([RunId.make("run:2")]) })
+    const shown = rows(entries, { quietRoutineRunIds: new Set([RunId.make("run:2")]) })
       .filter((row) => row.kind === "turn-fold" || row.kind === "message")
       .map(describeRow);
     expect(shown).toEqual([
@@ -161,22 +167,8 @@ describe("quiet routine folds", () => {
       "fold:run:2:Quiet routine run: nothing new:false",
     ]);
     expect(
-      rows(entries, { quietRoutineCompletedRunIds: new Set() }).some(
-        (row) => row.kind === "turn-fold",
-      ),
+      rows(entries, { quietRoutineRunIds: new Set() }).some((row) => row.kind === "turn-fold"),
     ).toBe(false);
-  });
-
-  // C1-1 and C1-3: another reply with words, or a steer, keeps the run in the timeline.
-  it("shows a run with a reply besides the marker or a steer", () => {
-    const runId = RunId.make("run:1");
-    const spoke = routine(1, EMPTY);
-    spoke.splice(1, 0, entry("reply:1:first", { role: "assistant", text: "Sprawdzam.", runId }));
-    // The run's own turn fold may hide its first reply; no quiet fold may hide the run.
-    expect(rows(spoke).some(isQuietFold)).toBe(false);
-    const steered = routine(1, EMPTY);
-    steered.splice(1, 0, entry("steer:1", { role: "user", text: "Sprawdź też spam.", runId }));
-    expect(rows(steered).some(isQuietFold)).toBe(false);
   });
 
   // C1-9: entries sharing one timestamp keep their order around the fold.
@@ -204,20 +196,49 @@ describe("quiet routine folds", () => {
     ]);
   });
 
-  it("keeps the completed run ids while they stay the same", () => {
-    const first = quietRoutineCompletedRunIds(
-      [
-        { id: RunId.make("run:1"), status: "completed" },
-        { id: RunId.make("run:2"), status: "running" },
-      ],
-      new Set(),
-    );
+  it("takes the runs from the classifier and keeps the set while it stays the same", () => {
+    const at = (minute: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 10, 8, minute));
+    const runOf = (n: number, status: string) => ({
+      id: RunId.make(`run:${n}`),
+      ordinal: n,
+      userMessageId: MessageId.make(`prompt:${n}`),
+      rootNodeId: `node:${n}`,
+      status,
+      requestedAt: at(n),
+    });
+    const itemOf = (id: string, n: number, fields: Record<string, unknown>) => ({
+      id,
+      runId: RunId.make(`run:${n}`),
+      nodeId: null,
+      status: "completed",
+      ...fields,
+    });
+    const prompt = (n: number) =>
+      itemOf(`prompt:${n}`, n, {
+        type: "user_message",
+        messageId: MessageId.make(`prompt:${n}`),
+        text: `Sprawdź pocztę. ${TAG}`,
+        scheduledTaskId: ScheduledTaskId.make("task:mail"),
+      });
+    const answer = (n: number) =>
+      itemOf(`reply:${n}`, n, {
+        type: "assistant_message",
+        messageId: MessageId.make(`reply:${n}`),
+        text: EMPTY,
+        streaming: false,
+      });
+    const projection = (extra: ReadonlyArray<Record<string, unknown>>) =>
+      ({
+        runs: [runOf(1, "completed"), runOf(2, "completed")],
+        attempts: [],
+        nodes: [],
+        messages: [],
+        turnItems: [prompt(1), answer(1), prompt(2), answer(2), ...extra],
+      }) as unknown as Parameters<typeof stableQuietRoutineRunIds>[0];
+    const notice = itemOf("notice", 2, { type: "system_notice", message: "Uwaga" });
+    const first = stableQuietRoutineRunIds(projection([notice]), new Set());
     expect([...first]).toEqual([RunId.make("run:1")]);
-    expect(
-      quietRoutineCompletedRunIds(
-        [{ id: RunId.make("run:1"), status: "completed" }, { id: RunId.make("run:2") }],
-        first,
-      ),
-    ).toBe(first);
+    expect(stableQuietRoutineRunIds(projection([notice]), first)).toBe(first);
+    expect(stableQuietRoutineRunIds(null, first).size).toBe(0);
   });
 });

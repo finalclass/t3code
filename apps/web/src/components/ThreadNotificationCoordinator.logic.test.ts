@@ -218,6 +218,29 @@ describe("createThreadNotificationGate", () => {
   });
 });
 
+// Fork: a quiet routine run's held completion, told after the thread moved past it (FORK.md).
+describe("observePast", () => {
+  // C2-3: the grace drops a wake's completion once another run shows, so a past one never notifies.
+  it("drops a past wake completion, as the grace would", () => {
+    using _timers = fakeTimers();
+    const { gate, notify, observe } = harness();
+    observe(working);
+    observe(waking);
+    gate.observePast("thread", 1_000, true);
+    vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS * 2);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies a past completion once and counts it as handled", () => {
+    const { gate, notify, observe } = harness();
+    observe(working);
+    gate.observePast("thread", 1_000, false);
+    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
+    observe(completed(1_000));
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("isSnoozedForNotification", () => {
   const snoozedAt = Date.parse("2026-01-01T11:00:00.000Z");
   const wakeAt = Date.parse("2026-01-01T12:00:00.000Z");

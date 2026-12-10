@@ -19,6 +19,8 @@ export function routineCompletion(input: {
 
 interface HeldCompletion<State> {
   readonly runId: RunId;
+  /** When the completion was first held: its run's end is read until the same deadline (C2-4). */
+  readonly heldSince: number;
   state: State;
   /** False for a completion first seen held, or while the thread was silenced: it never notifies. */
   readonly notifiable: boolean;
@@ -28,15 +30,17 @@ interface HeldCompletion<State> {
 /**
  * Completions held while their run is told, by thread and run. While the run is the thread's
  * latest, the gate tells it; once the thread moves on, the run's own end is watched here and a
- * visible run notifies, a quiet one is dropped.
+ * visible run goes to `notify`, a quiet one is dropped. `notify` returns false to keep the
+ * completion for `recheck`, as while the snapshot is stale.
  */
 export function createDeferredRoutineCompletions<Key, State>(options: {
   readonly watch: (
     key: Key,
     runId: RunId,
+    heldSince: number,
     onChange: () => void,
   ) => { readonly read: () => QuietRoutineView; readonly stop: () => void };
-  readonly notify: (key: Key, state: State) => void;
+  readonly notify: (key: Key, state: State) => boolean;
 }) {
   const held = new Map<Key, Map<RunId, HeldCompletion<State>>>();
   const forget = (key: Key, runId: RunId) => {
@@ -51,8 +55,8 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
     const view = completion.watch?.read();
     if (view === undefined || view.runId !== completion.runId) return;
     if (view.kind === "visible") {
+      if (completion.notifiable && !options.notify(key, completion.state)) return;
       forget(key, completion.runId);
-      if (completion.notifiable) options.notify(key, completion.state);
     } else if (view.kind === "quiet" && view.settled) {
       forget(key, completion.runId);
     }
@@ -66,6 +70,7 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
         readonly held: boolean;
         readonly state: State;
         readonly notifiable: boolean;
+        readonly now: number;
       },
     ): void {
       if (latest.held && latest.runId !== null) {
@@ -78,6 +83,7 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
         if (existing === undefined) {
           runs.set(latest.runId, {
             runId: latest.runId,
+            heldSince: latest.now,
             state: latest.state,
             notifiable: latest.notifiable,
             watch: null,
@@ -94,12 +100,20 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
         }
         if (completion.watch === null) {
           const runId = completion.runId;
-          completion.watch = options.watch(key, runId, () => {
+          completion.watch = options.watch(key, runId, completion.heldSince, () => {
             const current = held.get(key)?.get(runId);
             if (current !== undefined) check(key, current);
           });
         }
         check(key, completion);
+      }
+    },
+    /** Tells again the watched completions a stale snapshot kept back. */
+    recheck(): void {
+      for (const [key, runs] of held) {
+        for (const completion of runs.values()) {
+          if (completion.watch !== null) check(key, completion);
+        }
       }
     },
     /** Forgets threads that left the snapshot. */

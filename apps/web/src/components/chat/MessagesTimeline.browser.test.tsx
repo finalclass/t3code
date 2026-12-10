@@ -2980,18 +2980,7 @@ it("anchors a quiet routine fold's toggle on the fold's own row", async () => {
       ),
       message("[[nic-nowego]]", { role: "assistant", runId }, "quiet-reply"),
     ],
-    {
-      listRef,
-      runs: [
-        {
-          id: runId,
-          ordinal: 1,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt" },
-          status: "completed",
-        } as unknown as TimelineProps["runs"][number],
-      ],
-    },
+    { listRef, quietRoutineRunIds: new Set([runId]) },
   );
   const anchor = vi.spyOn(listRef.current!, "anchorVisibleContent");
   await click(screen.button(/Quiet routine run: nothing new/));
