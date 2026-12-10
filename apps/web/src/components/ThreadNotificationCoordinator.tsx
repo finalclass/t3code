@@ -5,6 +5,12 @@ import {
   type PendingSubagentRequest,
   presentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import {
+  isBotOwnThread,
+  quietRoutineNeed,
+  quietRoutineNotification,
+  type QuietRoutineView,
+} from "@t3tools/client-runtime/state/quiet-routine";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -24,7 +30,7 @@ import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
-import { environmentThreadShells } from "../state/threads";
+import { environmentThreadShells, quietRoutine } from "../state/threads";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
@@ -48,6 +54,9 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
+  // Fork: a bot's quiet routine run that found nothing does not notify; see FORK.md.
+  readonly routineView: QuietRoutineView | null;
+  readonly routine: "show" | "hold" | "silence";
 }
 
 type ToastId = ReturnType<typeof toastManager.add>;
@@ -57,6 +66,9 @@ interface WatchedEnvironment {
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
+  // Fork: each bot thread's quiet routine view, watched so a told run observes again.
+  readonly routineWatches: Map<ThreadId, () => void>;
+  reobserve: () => void;
 }
 
 /**
@@ -245,6 +257,19 @@ export function startThreadNotifications(
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
+    const routineView = (threadId: ThreadId): QuietRoutineView => {
+      const atom = quietRoutine.viewAtom({ environmentId, threadId });
+      if (!entry.routineWatches.has(threadId)) {
+        entry.routineWatches.set(
+          threadId,
+          registry.subscribe(atom, () => {
+            if (entry.previous.has(threadId)) entry.reobserve();
+          }),
+        );
+      }
+      return registry.get(atom);
+    };
+    const botThreadIds = new Set<ThreadId>();
     for (const rawThread of threads) {
       if (
         isShownUnderParent(
@@ -257,10 +282,14 @@ export function startThreadNotifications(
       }
       const prior = previous.get(rawThread.id);
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
+      const isBot = isBotOwnThread(rawThread);
+      if (isBot) botThreadIds.add(rawThread.id);
+      const view = isBot ? routineView(rawThread.id) : null;
       if (
         !entry.reconnecting &&
         prior?.raw === rawThread &&
-        prior.subagentRequest === subagentRequest
+        prior.subagentRequest === subagentRequest &&
+        prior.routineView === view
       ) {
         next.set(rawThread.id, prior);
         continue;
@@ -283,7 +312,10 @@ export function startThreadNotifications(
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
-      const settled = completed && !monitorHoldsWakeCompletion(rawThread);
+      const routine =
+        view === null ? "show" : quietRoutineNotification(quietRoutineNeed(thread), view);
+      // A held completion waits as if unfinished; the gate sees it once the run is told.
+      const settled = completed && !monitorHoldsWakeCompletion(rawThread) && routine !== "hold";
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
@@ -296,6 +328,8 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
+        routineView: view,
+        routine,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
@@ -303,11 +337,16 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    for (const [threadId, unwatch] of entry.routineWatches) {
+      if (botThreadIds.has(threadId)) continue;
+      unwatch();
+      entry.routineWatches.delete(threadId);
+    }
     const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
-        quiet: state.raw.latestRunStopRequested === true,
+        quiet: state.raw.latestRunStopRequested === true || state.routine === "silence",
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
@@ -318,6 +357,8 @@ export function startThreadNotifications(
       previous: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
+      routineWatches: new Map(),
+      reobserve: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
         if (state) present(environmentId, state, kind);
@@ -343,6 +384,7 @@ export function startThreadNotifications(
     const reobserve = () => {
       if (threads !== null) observeThreads(environmentId, entry, threads);
     };
+    entry.reobserve = reobserve;
     const unsubscribeRequests = registry.subscribe(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
       reobserve,
@@ -355,6 +397,8 @@ export function startThreadNotifications(
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();
+      for (const unwatch of entry.routineWatches.values()) unwatch();
+      entry.routineWatches.clear();
       entry.gate.clear();
     };
     return entry;

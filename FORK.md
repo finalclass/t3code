@@ -141,6 +141,74 @@ New UI strings are wrapped for gt-react, but the translation catalogs were not r
 touching ten upstream JSON files. They render in English in every locale. The first message and the
 `AGENTS.md` template are deliberately Polish.
 
+## Quiet routine runs
+
+A bot often runs watch routines (`schedule_task`), most of which find nothing. A **quiet** routine's
+empty run leaves nothing to notice: no dot on the bot's icon, no web notification, and in the open
+thread one collapsed row instead of the prompt and the answer. Only the clients do this; the server
+is unchanged, so the Android push the server sends still arrives.
+
+**Contract** (one definition, `packages/client-runtime/src/state/quietRoutine.ts`):
+
+- A routine is quiet when the prompt its scheduled task sends contains `[[cicha-rutyna]]`. The
+  sentence to append to the prompt is `QUIET_ROUTINE_PROMPT_SENTENCE`: „[[cicha-rutyna]] Jeśli nie
+  znajdziesz nic nowego, odpowiedz wyłącznie [[nic-nowego]], bez żadnego innego tekstu.”
+- A quiet run is empty when it completed and the run's own final answer (not a subagent's) is
+  exactly `[[nic-nowego]]`; surrounding whitespace or one pair of backticks is allowed.
+- Anything else is a visible run: another answer, a failure, an interruption, a stopped run, a
+  question or an approval it waits on. Every doubt resolves to visible.
+- The `AGENTS.md` template of Add bot tells new bots both rules (section „Ciche rutyny”).
+
+**Bot strip and web notifications** (bot threads only; `isBotOwnThread`):
+
+- The thread shell does not say what a run's prompt was. `createQuietRoutineAtoms` reads the bot
+  thread's details on demand: when a routine's run starts, and when it ends unseen. A run whose
+  prompt the user wrote is told from the shell alone (`latestUserAuthoredMessageAt` is at or after
+  `latestUserMessageAt`) and never read or held. The read is dropped as soon as the run is told, so
+  the subscription closes (the details atom has an idle TTL of 0).
+- While a run is being told, the strip keeps its previous dot and the notification waits. After
+  `QUIET_ROUTINE_RESOLVE_TIMEOUT_MS` (4 s), or when the read fails, the run counts as visible.
+- A quiet run shows as the run before it: no working dot while it runs, no finished dot after it,
+  and an earlier unseen finish still lights. Waiting on the user always shows.
+- `ThreadNotificationCoordinator` holds a bot's completion until it is told and passes an empty
+  quiet run to the gate as `quiet`, so it neither toasts nor plays a sound.
+
+**Open thread** (web and Android): empty quiet runs fold into one row, „Quiet routine run: nothing
+new”, and neighbouring empty runs share it („3 quiet routine runs: nothing new”). Anything between
+two such runs starts a new row. Tapping the row expands the runs in place; it uses the same
+expanded-run set as upstream's turn folds. The running run never folds. This applies in any thread,
+but only scheduled prompts carrying the tag can fold.
+
+New files:
+
+- `packages/client-runtime/src/state/quietRoutine.ts`, `quietRoutine.test.ts`: the contract, the
+  run classification, the on-demand atoms, the notification decision and the open-thread folding
+  (`foldQuietRoutineEntries`, `placeQuietRoutineFolds`).
+- `apps/web/src/components/chat/quietRoutineTimeline.ts`, `quietRoutineTimeline.test.ts`: the web
+  timeline's fold rows (`turn-fold` rows with id `turn-fold:quiet:<runId>`).
+- `apps/mobile/src/lib/quietRoutineFeed.ts`, `quietRoutineFeed.test.ts`: the Android feed's fold
+  rows (`run-fold` rows with id `run-fold:quiet:<runId>`).
+
+Upstream files touched (all marked `// Fork:`):
+
+| File                                                        | Lines     | Why                                                                                                                                   |
+| ----------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src/state/threads.ts`                             | +6        | One import and the `quietRoutine` atoms built on the thread shell and details atoms.                                                  |
+| `apps/mobile/src/state/threads.ts`                          | +6        | The same for Android.                                                                                                                 |
+| `apps/web/src/components/ThreadNotificationCoordinator.tsx` | +48 / −4  | Watches each bot thread's quiet routine view, holds a completion while it is told, and marks an empty quiet run `quiet` for the gate. |
+| `apps/web/src/components/chat/MessagesTimeline.logic.ts`    | +8 / −1   | One import; `deriveMessagesTimelineRowsWithState` builds rows through `deriveQuietRoutineTimelineRows`.                               |
+| `apps/mobile/src/features/threads/ThreadFeed.tsx`           | +21 / −11 | One import; `useThreadFeedPresentation` presents the feed through `presentQuietRoutineFeed`.                                          |
+| `packages/client-runtime/package.json`                      | +4        | Export entry for `./state/quiet-routine`.                                                                                             |
+
+The fork's own `BotStrip.tsx` files (web and Android) and the template in `bots.ts` changed too.
+
+Merging: when upstream changes one of these files, keep its version and re-add the marked lines. In
+`MessagesTimeline.logic.ts` and `ThreadFeed.tsx` the wrapper must stay around the full row
+derivation, so a fold's rows are left out before turn folds, work groups and the live row are
+built. If upstream renames `turn-fold`/`run-fold` rows or their `expandedRunIds` toggle, update the
+two fold-row files. If upstream adds fields to the thread shell that the strip's dot reads, check
+`hideQuietRoutineRun` still rewinds them to the previous visible run.
+
 ## Build and install
 
 Use the toolchain pinned for this checkout (Node 26.13.1, pnpm 12.14.0):

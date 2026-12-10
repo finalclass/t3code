@@ -83,6 +83,8 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
+// Fork: quiet routine folds; see FORK.md.
+import { deriveQuietRoutineTimelineRows } from "./quietRoutineTimeline";
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -2742,7 +2744,12 @@ export function deriveMessagesTimelineRowsWithState(
     input,
     rows:
       (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
-      deriveMessagesTimelineRows(input, resolve),
+      // Fork: a bot's quiet routine runs fold into one row; see FORK.md.
+      deriveQuietRoutineTimelineRows(
+        input,
+        (folded) => deriveMessagesTimelineRows(folded, resolve),
+        resolve,
+      ),
   };
 }
 

@@ -1,15 +1,18 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { Bot } from "@t3tools/client-runtime/state/bots";
+import { quietRoutineShell } from "@t3tools/client-runtime/state/quiet-routine";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { useAtomValue } from "@effect/atom-react";
 import { type NavigationProp, useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useQuietThreadShell } from "../../state/entities";
+import { quietRoutine } from "../../state/threads";
 import { useEnvironments } from "../../state/environments";
 import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
 import { AddBotButton } from "./AddBotSheet";
@@ -147,8 +150,16 @@ function BotButton({
   const navigation = useNavigation();
   const { project } = bot;
   // Only this bot's shell, so other threads' updates do not repaint its status.
-  const thread = useQuietThreadShell(scopeThreadRef(project.environmentId, bot.threadId));
-  const dot = thread === null ? null : resolveBotDot(thread);
+  const threadRef = scopeThreadRef(project.environmentId, bot.threadId);
+  const thread = useQuietThreadShell(threadRef);
+  // Fork: a quiet routine run shows as the run before it; while it is being told, the dot holds.
+  const routine = useAtomValue(quietRoutine.viewAtom(threadRef));
+  const shown = thread === null ? null : quietRoutineShell(thread, routine);
+  const resolvedDot = shown === null ? null : resolveBotDot(shown);
+  const [heldDot, setHeldDot] = useState(resolvedDot);
+  const holding = thread !== null && shown === null;
+  if (!holding && heldDot !== resolvedDot) setHeldDot(resolvedDot);
+  const dot = holding ? heldDot : resolvedDot;
   const label =
     environmentLabel === null
       ? project.title

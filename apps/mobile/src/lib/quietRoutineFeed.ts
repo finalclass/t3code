@@ -1,0 +1,45 @@
+// Fork: a bot's quiet routine runs that found nothing fold into one row of the open thread; see
+// FORK.md. Neighbouring runs share the row; it expands like a run fold, through `expandedRunIds`.
+import type { RunId } from "@t3tools/contracts";
+import {
+  foldQuietRoutineEntries,
+  placeQuietRoutineFolds,
+} from "@t3tools/client-runtime/state/quiet-routine";
+import { msg } from "gt-react-native";
+
+import { m, type MessageResolver } from "../i18n/messages";
+import {
+  threadFeedRunIsUnsettled,
+  type ThreadFeedEntry,
+  type ThreadFeedLatestRun,
+} from "./threadActivity";
+
+/** Presents the feed with collapsed quiet routine runs left out, then places one row per fold. */
+export function presentQuietRoutineFeed(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  latestRun: ThreadFeedLatestRun | null,
+  expandedRunIds: ReadonlySet<RunId>,
+  present: (feed: ReadonlyArray<ThreadFeedEntry>) => ThreadFeedEntry[],
+  resolve: MessageResolver = m,
+): ThreadFeedEntry[] {
+  const { entries, folds } = foldQuietRoutineEntries(feed, {
+    runIdOf: (entry) => (entry.type === "message" ? entry.message.runId : entry.runId),
+    messageOf: (entry) => (entry.type === "message" ? entry.message : null),
+    activeRunId: threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null,
+    expandedRunIds,
+  });
+  if (folds.length === 0) return present(feed);
+  return placeQuietRoutineFolds(present(entries), folds, (fold): ThreadFeedEntry => ({
+    type: "run-fold",
+    id: `run-fold:quiet:${fold.runId}`,
+    createdAt: fold.latestAt,
+    runId: fold.runId,
+    label: resolve(
+      msg(
+        "{count, plural, one {Quiet routine run: nothing new} other {{count} quiet routine runs: nothing new}}",
+        { count: fold.runIds.size },
+      ),
+    ),
+    expanded: fold.expanded,
+  }));
+}

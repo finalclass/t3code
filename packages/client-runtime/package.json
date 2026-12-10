@@ -411,6 +411,10 @@
       "types": "./src/state/bots.ts",
       "default": "./src/state/bots.ts"
     },
+    "./state/quiet-routine": {
+      "types": "./src/state/quietRoutine.ts",
+      "default": "./src/state/quietRoutine.ts"
+    },
     "./state/bot-model": {
       "types": "./src/state/botModel.ts",
       "default": "./src/state/botModel.ts"

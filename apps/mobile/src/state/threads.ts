@@ -1,4 +1,5 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
+import { createQuietRoutineAtoms } from "@t3tools/client-runtime/state/quiet-routine";
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -47,6 +48,11 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
+});
+// Fork: a bot's quiet routine runs stay out of its strip icon and notifications; see FORK.md.
+export const quietRoutine = createQuietRoutineAtoms({
+  threadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  threadStateAtom: (ref) => environmentThreads.stateAtom(ref.environmentId, ref.threadId),
 });
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

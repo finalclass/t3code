@@ -5,7 +5,9 @@ import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { quietRoutineShell } from "@t3tools/client-runtime/state/quiet-routine";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
+import { useAtomValue } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { PlusIcon } from "lucide-react";
@@ -19,7 +21,7 @@ import { refreshArchivedThreadsForEnvironment } from "../../lib/archivedThreadsS
 import { useQuietThreadShell, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { threadTitlesRead } from "../../state/orchestration";
-import { threadEnvironment } from "../../state/threads";
+import { quietRoutine, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -159,15 +161,22 @@ function BotButton({
   const unarchiveThread = useAtomCommand(threadEnvironment.unarchive, { reportFailure: false });
   const [starting, setStarting] = useState(false);
   const isOpen = threadKey === openThreadKey;
-  const dot =
-    thread === null
+  // Fork: a quiet routine run shows as the run before it; while it is being told, the dot holds.
+  const routine = useAtomValue(quietRoutine.viewAtom(threadRef));
+  const shown = thread === null ? null : quietRoutineShell(thread, routine);
+  const resolvedDot =
+    shown === null
       ? null
       : resolveSidebarFolderDot([
           {
-            ...thread,
-            lastVisitedAt: resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
+            ...shown,
+            lastVisitedAt: resolveThreadLastVisitedAt(shown.lastVisitedAt, localLastVisitedAt),
           },
         ]);
+  const [heldDot, setHeldDot] = useState(resolvedDot);
+  const holding = thread !== null && shown === null;
+  if (!holding && heldDot !== resolvedDot) setHeldDot(resolvedDot);
+  const dot = holding ? heldDot : resolvedDot;
 
   const openThread = () =>
     router.navigate({

@@ -253,6 +253,8 @@ import {
   type ThreadFeedLatestRun,
   messageFoldRunId,
 } from "../../lib/threadActivity";
+// Fork: quiet routine folds; see FORK.md.
+import { presentQuietRoutineFeed } from "../../lib/quietRoutineFeed";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { type ThreadWorkGroupScrollPosition } from "./thread-feed-scroll-position";
 import {
@@ -2987,21 +2989,29 @@ function useThreadFeedPresentation(
   const messages = useMessages();
   const locale = useLocale();
   return appendPendingThreadMessages(
-    deriveThreadFeedPresentation(
+    // Fork: a bot's quiet routine runs fold into one row; see FORK.md.
+    presentQuietRoutineFeed(
       props.feed,
       props.latestRun,
       expandedTurnIds,
-      new Set(
-        Object.entries(expandedWorkGroups)
-          .filter(([, expanded]) => expanded)
-          .map(([groupId]) => groupId),
-      ),
-      props.activeWorkStartedAt,
-      props.runlessWorkActive ?? false,
-      feedCache,
-      { toolCallVisibility: props.toolCallVisibility ?? "showAll", revealedMessageId },
+      (feed) =>
+        deriveThreadFeedPresentation(
+          feed,
+          props.latestRun,
+          expandedTurnIds,
+          new Set(
+            Object.entries(expandedWorkGroups)
+              .filter(([, expanded]) => expanded)
+              .map(([groupId]) => groupId),
+          ),
+          props.activeWorkStartedAt,
+          props.runlessWorkActive ?? false,
+          feedCache,
+          { toolCallVisibility: props.toolCallVisibility ?? "showAll", revealedMessageId },
+          messages,
+          locale,
+        ),
       messages,
-      locale,
     ),
     props.feed,
     props.queuedMessages,
