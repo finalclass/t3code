@@ -1,9 +1,11 @@
 # Private fork: bots
 
-This fork is upstream T3 Code v0.1.13 plus one client-only patch. The patch adds **bots**: long-lived
-coordinator threads that sit as one row of icons above the sidebar thread list. The server,
-`packages/contracts`, the wire protocol and server-side persistence are untouched. The patched web
-client runs against an unmodified v0.1.13 server.
+This fork is upstream T3 Code v0.1.13 plus one client patch and one small CLI patch. The client
+patch adds **bots**: long-lived coordinator threads that sit as one row of icons above the sidebar
+thread list. The server, `packages/contracts`, the wire protocol and server-side persistence are
+untouched. The patched web client runs against an unmodified v0.1.13 server. The CLI patch
+(`t3 thread send --environment`, below) changes only the `t3` command line client, which also runs
+against the unmodified server.
 
 ## What it does
 
@@ -290,6 +292,58 @@ two fold-row files. If upstream adds fields to the thread shell that the strip's
 notification gate's `completedAt` handling, rerun `quietRoutineNotifications.test.ts`, which drives
 the real gate.
 
+## `t3 thread send --environment`
+
+`t3 thread send --environment <environmentId> <thread> <message>` sends to a thread in a **linked**
+environment (another machine joined with `t3_environment_link`). The `czujka-botow` daemon uses it
+to wake a bot that lives on another machine. Without the flag the command behaves exactly as
+upstream.
+
+How it works: the CLI already talks to the running server's MCP endpoint as a client. With the flag
+it adds `environmentId` to each tool call it makes (`t3_thread_read`, `t3_thread_send`, and with
+`--wait` the waits too), the same argument an agent passes to `t3_thread_send`. The server's tool
+routing (`McpToolAccess` → `PeerForwarding`) then forwards the call over the link. No server change
+is needed. Refusals come from the server and are prefixed with `Linked environment <id>:`
+(an unknown or unlinked environment, linked environments switched off, the peer offline, no such
+thread); the command exits non-zero. An empty id is rejected before stdin is read.
+
+Upstream files touched (each change marked `// Fork:`):
+
+- `apps/server/src/cli/thread.ts`: the `--environment` flag, `decodeEnvironmentId`, and
+  `inLinkedEnvironment`, which wraps the tool client; about 50 lines.
+- `apps/server/src/cli/thread.test.ts`: tests at the end of the file.
+
+**Merging upstream:** if upstream adds its own `--environment` to `thread send`, drop this patch and
+check the flag name `czujka-botow` uses (`src/wake.ts` there). If upstream renames `withThreadTools`
+or the `ThreadTools` shape, re-apply the wrapper at the start of the send handler.
+
+**Install.** The runtime binary (`~/.t3/runtime/versions/<v>/t3`, called by `~/.local/bin/t3`) comes
+from the upstream release and the weekly update replaces it, so install the fork's CLI beside it
+instead of over it. Build the bundle (the version must match the running server):
+
+```sh
+cd ~/.t3/projects/t3/apps/server
+APP_VERSION=0.1.13 mise exec node@26.13.1 -- ../../node_modules/.bin/vp pack
+```
+
+`dist/bin.mjs` loads its external packages from the checkout's `node_modules`, so run it in place
+through a launcher, for example `~/.local/bin/t3-fork`:
+
+```sh
+#!/bin/sh
+exec /home/sel/.local/share/mise/installs/node/26.13.1/bin/node \
+  /home/sel/.t3/projects/t3/apps/server/dist/bin.mjs "$@"
+```
+
+Point the daemon at it by reinstalling it with `CZUJKA_T3=$HOME/.local/bin/t3-fork czujka-botow
+instaluj`, which writes the path into the unit's `CZUJKA_T3` and `--allow-run` and restarts only the
+daemon. T3's services need no restart: the CLI starts afresh on every call. To roll back, reinstall
+with `CZUJKA_T3=$HOME/.local/bin/t3`.
+
+After an upstream update, rebase, rebuild with the new `APP_VERSION`, and check
+`t3-fork thread send --help` before relying on it: a CLI older than the server may not match its
+state.
+
 ## Build and install
 
 Use the toolchain pinned for this checkout (Node 26.13.1, pnpm 12.14.0):
@@ -314,7 +368,8 @@ Then reload the T3 Code tab. If the old client still loads, restart the service.
 
 To roll back, move `client.upstream` back into place.
 
-Only the web client changes, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.13 build.
+Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.13 build.
+The CLI patch is installed separately (see `t3 thread send --environment`).
 An upstream update installs a fresh `versions/<new>/client`, which drops the patch. Rebase this
 branch onto the new tag, rebuild, and copy again.
 

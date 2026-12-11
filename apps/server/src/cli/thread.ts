@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   NonNegativeInt,
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
@@ -871,6 +872,50 @@ const messageArgument = Argument.String("message").pipe(
 );
 const threadArgument = Argument.String("thread").pipe(Argument.withDescription("Thread id."));
 
+// Fork: `send --environment` reaches a thread in a linked environment. The tools take the same
+// `environmentId` an agent passes, so the running server forwards the calls over its link.
+const environmentFlag = Flag.String("environment").pipe(
+  Flag.withDescription(
+    "Linked environment the thread is in, from `t3 environment list`. Defaults to this one.",
+  ),
+  Flag.optional,
+);
+const decodeEnvironmentIdValue = Schema.decodeUnknownEffect(EnvironmentId);
+const decodeEnvironmentId = (value: Option.Option<string>) =>
+  Option.match(value, {
+    onNone: () => Effect.undefined,
+    onSome: (raw) =>
+      decodeEnvironmentIdValue(raw.trim()).pipe(
+        Effect.mapError(
+          () => new ThreadUsageError({ detail: `'${raw}' is not an environment id.` }),
+        ),
+      ),
+  });
+
+/**
+ * Fork: names `environmentId` on every call, so the server runs them in that linked
+ * environment. Its refusals say which environment answered.
+ */
+export const inLinkedEnvironment = (
+  tools: ThreadTools,
+  environmentId: EnvironmentId | undefined,
+): ThreadTools =>
+  environmentId === undefined
+    ? tools
+    : {
+        call: (tool, args, schema) =>
+          tools.call(tool, { ...args, environmentId }, schema).pipe(
+            Effect.mapError((error) =>
+              error._tag === "ThreadToolFailedError"
+                ? new ThreadToolFailedError({
+                    tool: error.tool,
+                    detail: `Linked environment ${environmentId}: ${error.detail}`,
+                  })
+                : error,
+            ),
+          ),
+      };
+
 const decodeThreadIdValue = Schema.decodeUnknownEffect(ThreadId);
 const decodeTitle = Schema.decodeUnknownEffect(TrimmedNonEmptyString);
 const decodeThreadId = (value: string) =>
@@ -1008,6 +1053,8 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  // Fork: a thread in a linked environment.
+  environment: environmentFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -1017,11 +1064,15 @@ const threadSendCommand = Command.make("send", {
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const threadId = yield* decodeThreadId(flags.thread);
+      // Fork: checked before the message is read, so a bad id never consumes stdin.
+      const environmentId = yield* decodeEnvironmentId(flags.environment);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
       yield* withThreadTools(
         flags,
-        Effect.fn("cli.thread.send")(function* (tools) {
+        Effect.fn("cli.thread.send")(function* (localTools) {
+          // Fork: without --environment these are the local tools, unchanged.
+          const tools = inLinkedEnvironment(localTools, environmentId);
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
           const sent = yield* tools.call(

@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -24,6 +24,7 @@ import {
   persistServerRuntimeState,
 } from "../serverRuntimeState.ts";
 import {
+  inLinkedEnvironment,
   latestRunError,
   launchModelSelection,
   readLatestMessages,
@@ -812,4 +813,144 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Fork: `send --environment` reaches a thread in a linked environment.
+const linkedEnvironment = EnvironmentId.make("env-archea");
+
+const sendLayer = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+);
+
+/** A live server for the CLI to find, and a session that answers each tool from `answer`. */
+const sendAgainst = (answer: (tool: string, args: unknown) => unknown) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-env-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+    const session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          calls.push({ tool, args });
+          return Effect.succeed(answer(tool, args));
+        },
+      }),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => session.mockRestore()));
+    const send = (...argv: ReadonlyArray<string>) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([
+        "send",
+        ...argv,
+        "--base-dir",
+        baseDir,
+      ]);
+    return { send, calls, session };
+  });
+
+const sent = {
+  threadId,
+  messageId: "message-1",
+  runId,
+  status: "queued",
+  delivery: "queued",
+};
+
+it.effect("send --environment names the linked environment; without it the call is unchanged", () =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst(() => ({ structuredContent: sent }));
+
+    // The order czujka-botow uses: the flag before the thread, the message from an argument here.
+    yield* send("--environment", linkedEnvironment, threadId, "wake up", "--json");
+    yield* send(threadId, "wake up");
+
+    assert.deepStrictEqual(
+      calls.map((entry) => entry.args),
+      [
+        { threadId, message: "wake up", mode: "queue", environmentId: linkedEnvironment },
+        { threadId, message: "wake up", mode: "queue" },
+      ],
+    );
+    const lines = yield* TestConsole.logLines;
+    assert.deepStrictEqual(JSON.parse(String(lines.at(-2))), sent);
+    assert.strictEqual(lines.at(-1), "Queued.");
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --environment fails with the linked environment's reason", () =>
+  Effect.gen(function* () {
+    const reason = `This environment is not linked to ${linkedEnvironment}. t3_environment_links lists the linked ones.`;
+    const { send } = yield* sendAgainst(() => ({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            _tag: "OrchestratorMcpFailure",
+            code: "orchestration_error",
+            message: reason,
+          }),
+        },
+      ],
+    }));
+
+    const error = yield* send("--environment", linkedEnvironment, threadId, "wake up").pipe(
+      Effect.flip,
+    );
+
+    assert.strictEqual(error._tag, "ThreadToolFailedError");
+    assert.strictEqual(error.message, `Linked environment ${linkedEnvironment}: ${reason}`);
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send rejects a blank --environment before reaching the server", () =>
+  Effect.gen(function* () {
+    const { send, session } = yield* sendAgainst(() => ({ structuredContent: sent }));
+
+    const error = yield* send("--environment", " ", threadId, "wake up").pipe(Effect.flip);
+
+    assert.strictEqual(error._tag, "ThreadUsageError");
+    assert.strictEqual(error.message, "' ' is not an environment id.");
+    assert.strictEqual(session.mock.calls.length, 0);
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --help lists --environment", () =>
+  Effect.gen(function* () {
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })(["send", "--help"]);
+
+    const help = (yield* TestConsole.logLines).join("\n");
+    assert.include(help, "--environment");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, TestConsole.layer))),
+);
+
+it.effect("--wait in a linked environment waits and reads there too", () =>
+  Effect.gen(function* () {
+    const { tools, calls } = scriptedTools({
+      t3_thread_wait: [{ threadId, runId, status: "completed", timedOut: false }],
+    });
+
+    const outcome = yield* waitForRun(
+      inLinkedEnvironment(tools, linkedEnvironment),
+      threadId,
+      runId,
+    );
+
+    assert.deepStrictEqual(outcome, { type: "ended", runId, status: "completed" });
+    assert.deepStrictEqual(
+      calls.map((entry) => entry.args),
+      [{ threadId, runId, timeoutMs: 15_000, environmentId: linkedEnvironment }],
+    );
+    assert.strictEqual(inLinkedEnvironment(tools, undefined), tools);
+  }),
 );
