@@ -12,6 +12,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
+import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -32,6 +34,7 @@ import {
   resolveProject,
   threadCommand,
   type ThreadTools,
+  ThreadWaitInterruptedError,
   titleFromMessage,
   waitForRun,
 } from "./thread.ts";
@@ -817,6 +820,7 @@ it.live("resolves a path inside a git worktree of the project's repository to th
 
 // Fork: `send --environment` reaches a thread in a linked environment.
 const linkedEnvironment = EnvironmentId.make("env-archea");
+const thisEnvironment = EnvironmentId.make("env-rog");
 
 const sendLayer = Layer.mergeAll(
   NodeServices.layer,
@@ -825,7 +829,25 @@ const sendLayer = Layer.mergeAll(
   ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
 );
 
-/** A live server for the CLI to find, and a session that answers each tool from `answer`. */
+const structured = (value: unknown) => ({ structuredContent: value });
+const toolFailure = (message: string) => ({
+  isError: true,
+  content: [
+    {
+      type: "text",
+      text: JSON.stringify({
+        _tag: "OrchestratorMcpFailure",
+        code: "orchestration_error",
+        message,
+      }),
+    },
+  ],
+});
+
+/**
+ * A live server for the CLI to find, and a session that answers each tool from `answer`. The
+ * server's own identity comes from `t3_environment_read` unless `answer` gives one.
+ */
 const sendAgainst = (answer: (tool: string, args: unknown) => unknown) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -843,7 +865,12 @@ const sendAgainst = (answer: (tool: string, args: unknown) => unknown) =>
       Effect.succeed({
         call: (tool, args) => {
           calls.push({ tool, args });
-          return Effect.succeed(answer(tool, args));
+          const answered = answer(tool, args);
+          return Effect.succeed(
+            answered === undefined && tool === "t3_environment_read"
+              ? structured({ environmentId: thisEnvironment, label: "ROG" })
+              : answered,
+          );
         },
       }),
     );
@@ -866,43 +893,65 @@ const sent = {
   delivery: "queued",
 };
 
+const isWaitInterrupted = Schema.is(ThreadWaitInterruptedError);
+
+const sendOnly = (tool: string) => (tool === "t3_thread_send" ? structured(sent) : undefined);
+
 it.effect("send --environment names the linked environment; without it the call is unchanged", () =>
   Effect.gen(function* () {
-    const { send, calls } = yield* sendAgainst(() => ({ structuredContent: sent }));
+    const { send, calls } = yield* sendAgainst(sendOnly);
 
     // The order czujka-botow uses: the flag before the thread, the message from an argument here.
     yield* send("--environment", linkedEnvironment, threadId, "wake up", "--json");
+    const linked = calls.splice(0);
     yield* send(threadId, "wake up");
 
-    assert.deepStrictEqual(
-      calls.map((entry) => entry.args),
-      [
-        { threadId, message: "wake up", mode: "queue", environmentId: linkedEnvironment },
-        { threadId, message: "wake up", mode: "queue" },
-      ],
-    );
+    assert.deepStrictEqual(linked, [
+      // Asked of this server, so it carries no environmentId.
+      { tool: "t3_environment_read", args: {} },
+      {
+        tool: "t3_thread_send",
+        args: { threadId, message: "wake up", mode: "queue", environmentId: linkedEnvironment },
+      },
+    ]);
+    assert.deepStrictEqual(calls, [
+      { tool: "t3_thread_send", args: { threadId, message: "wake up", mode: "queue" } },
+    ]);
     const lines = yield* TestConsole.logLines;
     assert.deepStrictEqual(JSON.parse(String(lines.at(-2))), sent);
     assert.strictEqual(lines.at(-1), "Queued.");
   }).pipe(Effect.scoped, Effect.provide(sendLayer)),
 );
 
+it.effect(
+  "send --environment refuses this server's own id, even with a local thread of that id",
+  () =>
+    Effect.gen(function* () {
+      // This server holds thread-1, so routing the call here would reach it.
+      const { send, calls } = yield* sendAgainst(sendOnly);
+
+      const error = yield* send("--environment", thisEnvironment, threadId, "wake up").pipe(
+        Effect.flip,
+      );
+
+      assert.strictEqual(error._tag, "ThreadUsageError");
+      assert.strictEqual(
+        error.message,
+        `${thisEnvironment} is this environment, not a linked one. Leave out --environment to send to a thread here.`,
+      );
+      assert.deepStrictEqual(
+        calls.map((entry) => entry.tool),
+        ["t3_environment_read"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
 it.effect("send --environment fails with the linked environment's reason", () =>
   Effect.gen(function* () {
     const reason = `This environment is not linked to ${linkedEnvironment}. t3_environment_links lists the linked ones.`;
-    const { send } = yield* sendAgainst(() => ({
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            _tag: "OrchestratorMcpFailure",
-            code: "orchestration_error",
-            message: reason,
-          }),
-        },
-      ],
-    }));
+    const { send } = yield* sendAgainst((tool) =>
+      tool === "t3_thread_send" ? toolFailure(reason) : undefined,
+    );
 
     const error = yield* send("--environment", linkedEnvironment, threadId, "wake up").pipe(
       Effect.flip,
@@ -915,7 +964,7 @@ it.effect("send --environment fails with the linked environment's reason", () =>
 
 it.effect("send rejects a blank --environment before reaching the server", () =>
   Effect.gen(function* () {
-    const { send, session } = yield* sendAgainst(() => ({ structuredContent: sent }));
+    const { send, session } = yield* sendAgainst(sendOnly);
 
     const error = yield* send("--environment", " ", threadId, "wake up").pipe(Effect.flip);
 
@@ -931,26 +980,130 @@ it.effect("send --help lists --environment", () =>
 
     const help = (yield* TestConsole.logLines).join("\n");
     assert.include(help, "--environment");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, TestConsole.layer))),
+  }).pipe(Effect.provide(sendLayer)),
 );
 
-it.effect("--wait in a linked environment waits and reads there too", () =>
-  Effect.gen(function* () {
-    const { tools, calls } = scriptedTools({
-      t3_thread_wait: [{ threadId, runId, status: "completed", timedOut: false }],
+const threadDetail = {
+  threadId,
+  projectId: ProjectId.make("project-1"),
+  title: "Bot",
+  createdBy: "user",
+  creationSource: "web",
+  status: "completed",
+  latestRunId: runId,
+  activeRunId: null,
+  providerInstanceId: "codex",
+  model: "test",
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  linkedPullRequest: null,
+  titleRegeneration: null,
+  branch: null,
+  worktreePath: null,
+  parentThreadId: null,
+  relationshipToParent: null,
+  runCount: 1,
+  itemCount: 0,
+  pendingRequestCount: 0,
+  archived: false,
+  settled: false,
+  settledAt: null,
+  snoozed: false,
+  snoozedUntil: null,
+  createdAt: "2026-12-11T10:00:00.000Z",
+  updatedAt: "2026-12-11T10:00:00.000Z",
+};
+
+/** A busy thread (so the wait does not follow wakes) whose run then completes. */
+const waitAnswers = (tool: string, args: unknown) => {
+  if (tool === "t3_thread_send") return structured(sent);
+  if (tool === "t3_thread_wait") {
+    const idleCheck = (args as { readonly timeoutMs: number }).timeoutMs === 1;
+    return structured(
+      idleCheck
+        ? { threadId, runId: RunId.make("run-0"), status: "running", timedOut: true }
+        : { threadId, runId, status: "completed", timedOut: false },
+    );
+  }
+  if (tool === "t3_thread_read") {
+    return structured({
+      thread: threadDetail,
+      recentRuns: [],
+      items: [],
+      nextPosition: null,
+      hasMore: false,
     });
+  }
+  return undefined;
+};
 
-    const outcome = yield* waitForRun(
-      inLinkedEnvironment(tools, linkedEnvironment),
-      threadId,
-      runId,
-    );
+it.effect("send --environment --wait sends, waits and reads in the linked environment", () =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst(waitAnswers);
 
-    assert.deepStrictEqual(outcome, { type: "ended", runId, status: "completed" });
+    yield* send("--environment", linkedEnvironment, threadId, "wake up", "--wait", "--json");
+
+    const [identity, ...linked] = calls;
+    assert.deepStrictEqual(identity, { tool: "t3_environment_read", args: {} });
     assert.deepStrictEqual(
-      calls.map((entry) => entry.args),
-      [{ threadId, runId, timeoutMs: 15_000, environmentId: linkedEnvironment }],
+      linked.map((entry) => entry.tool),
+      ["t3_thread_wait", "t3_thread_send", "t3_thread_wait", "t3_thread_read"],
     );
-    assert.strictEqual(inLinkedEnvironment(tools, undefined), tools);
-  }),
+    for (const entry of linked) {
+      assert.deepInclude(entry.args, { environmentId: linkedEnvironment }, entry.tool);
+    }
+    const lines = yield* TestConsole.logLines;
+    assert.deepInclude(JSON.parse(String(lines.at(-1))), { runId, status: "completed" });
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
 );
+
+it.effect("send --environment --wait exits 3 with the run id once the wait breaks off", () =>
+  Effect.gen(function* () {
+    const { send } = yield* sendAgainst((tool, args) =>
+      tool === "t3_thread_wait" && (args as { readonly runId?: unknown }).runId !== undefined
+        ? toolFailure("The linked environment stopped answering.")
+        : waitAnswers(tool, args),
+    );
+
+    const error = yield* send(
+      "--environment",
+      linkedEnvironment,
+      threadId,
+      "wake up",
+      "--wait",
+      "--json",
+    ).pipe(Effect.flip);
+
+    if (!isWaitInterrupted(error)) {
+      return assert.fail(`Expected ThreadWaitInterruptedError, got ${String(error)}`);
+    }
+    // Exit code 3: delivered, the wait broke off. 1 would read as "not delivered".
+    assert.strictEqual(error[Runtime.errorExitCode], 3);
+    assert.strictEqual(
+      error.message,
+      `Sent to thread ${threadId} as run ${runId}, but waiting for it failed: Linked environment ${linkedEnvironment}: The linked environment stopped answering.`,
+    );
+    const lines = yield* TestConsole.logLines;
+    assert.deepStrictEqual(JSON.parse(String(lines.at(-1))), sent);
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --wait without --environment still fails a broken wait as before", () =>
+  Effect.gen(function* () {
+    const { send } = yield* sendAgainst((tool, args) =>
+      tool === "t3_thread_wait" && (args as { readonly runId?: unknown }).runId !== undefined
+        ? toolFailure("The server stopped answering.")
+        : waitAnswers(tool, args),
+    );
+
+    const error = yield* send(threadId, "wake up", "--wait").pipe(Effect.flip);
+
+    assert.strictEqual(error._tag, "ThreadToolFailedError");
+    assert.strictEqual(error.message, "The server stopped answering.");
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it("inLinkedEnvironment leaves the local tools as they are", () => {
+  const { tools } = scriptedTools({});
+  assert.strictEqual(inLinkedEnvironment(tools, undefined), tools);
+});

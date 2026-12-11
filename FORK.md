@@ -305,12 +305,28 @@ it adds `environmentId` to each tool call it makes (`t3_thread_read`, `t3_thread
 routing (`McpToolAccess` → `PeerForwarding`) then forwards the call over the link. No server change
 is needed. Refusals come from the server and are prefixed with `Linked environment <id>:`
 (an unknown or unlinked environment, linked environments switched off, the peer offline, no such
-thread); the command exits non-zero. An empty id is rejected before stdin is read.
+thread); the command exits non-zero. An empty id is rejected before stdin is read. Before sending,
+the CLI asks the server for its own id (`t3_environment_read`) and refuses that id: the server
+routes it to its local handler, so it would reach a local thread with the same id.
+
+Exit codes with `--environment`:
+
+- `0`: sent (with `--wait`, the run completed).
+- `1`: not sent, or with `--wait` the run ended without completing (the message says which).
+- `2`: with `--wait`, the run waits for an answer (as upstream).
+- `3`: with `--wait`, the message was delivered but the wait broke off (the link or the server
+  stopped answering). The message names the run id, and with `--json` stdout holds the send
+  result. Retry the wait, not the send. Without `--environment`, a broken wait still exits `1`.
+
+Delivery is **at least once**. When the send's answer is lost (exit `1` after the server already
+queued the message), a retry delivers it again. The receiving bot recognises a repeat by an id the
+sender puts in the message text.
 
 Upstream files touched (each change marked `// Fork:`):
 
-- `apps/server/src/cli/thread.ts`: the `--environment` flag, `decodeEnvironmentId`, and
-  `inLinkedEnvironment`, which wraps the tool client; about 50 lines.
+- `apps/server/src/cli/thread.ts`: the `--environment` flag, `decodeEnvironmentId`,
+  `refuseOwnEnvironment`, `inLinkedEnvironment` (wraps the tool client), and
+  `ThreadWaitInterruptedError` (exit code 3) with its entry in `ThreadCliError`; about 110 lines.
 - `apps/server/src/cli/thread.test.ts`: tests at the end of the file.
 
 **Merging upstream:** if upstream adds its own `--environment` to `thread send`, drop this patch and

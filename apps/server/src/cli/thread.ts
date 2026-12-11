@@ -142,7 +142,25 @@ export class ThreadRunEndedError extends Schema.TaggedError<ThreadRunEndedError>
   }
 }
 
+/**
+ * Fork: exit code 3 after `send --environment --wait` delivered the message but lost the wait, so a
+ * script can tell "delivered, wait interrupted" apart from "not delivered" (1) before it retries.
+ */
+export class ThreadWaitInterruptedError extends Schema.TaggedError<ThreadWaitInterruptedError>()(
+  "ThreadWaitInterruptedError",
+  { threadId: ThreadId, runId: RunId, detail: Schema.String },
+) {
+  override readonly [Runtime.errorReported] = false;
+  override readonly [Runtime.errorExitCode] = 3;
+
+  override get message(): string {
+    return `Sent to thread ${this.threadId} as run ${this.runId}, but waiting for it failed: ${this.detail}`;
+  }
+}
+
 const ThreadCliError = Schema.Union([
+  // Fork: see ThreadWaitInterruptedError.
+  ThreadWaitInterruptedError,
   ThreadServerNotRunningError,
   ThreadServerUnreachableError,
   ThreadToolFailedError,
@@ -892,6 +910,25 @@ const decodeEnvironmentId = (value: Option.Option<string>) =>
       ),
   });
 
+const ServerIdentity = Schema.Struct({ environmentId: EnvironmentId });
+
+/**
+ * Fork: the server routes its own id to its local handler, so an explicit `--environment` naming
+ * this server would reach a local thread with that id. Refuse it instead.
+ */
+const refuseOwnEnvironment = Effect.fn("cli.thread.refuseOwnEnvironment")(function* (
+  tools: ThreadTools,
+  environmentId: EnvironmentId | undefined,
+) {
+  if (environmentId === undefined) return;
+  const here = yield* tools.call("t3_environment_read", {}, ServerIdentity);
+  if (here.environmentId === environmentId) {
+    return yield* new ThreadUsageError({
+      detail: `${environmentId} is this environment, not a linked one. Leave out --environment to send to a thread here.`,
+    });
+  }
+});
+
 /**
  * Fork: names `environmentId` on every call, so the server runs them in that linked
  * environment. Its refusals say which environment answered.
@@ -915,6 +952,20 @@ export const inLinkedEnvironment = (
             ),
           ),
       };
+
+/** Fork: with --json the send result still reaches stdout, so a script keeps the run id. */
+const waitInterrupted = Effect.fn("cli.thread.waitInterrupted")(function* (
+  sent: OrchestratorMcpThreadSendResult,
+  json: boolean,
+  error: { readonly message: string },
+) {
+  if (json) yield* printJson(sent);
+  return yield* new ThreadWaitInterruptedError({
+    threadId: sent.threadId,
+    runId: sent.runId,
+    detail: error.message,
+  });
+});
 
 const decodeThreadIdValue = Schema.decodeUnknownEffect(ThreadId);
 const decodeTitle = Schema.decodeUnknownEffect(TrimmedNonEmptyString);
@@ -1072,6 +1123,7 @@ const threadSendCommand = Command.make("send", {
         flags,
         Effect.fn("cli.thread.send")(function* (localTools) {
           // Fork: without --environment these are the local tools, unchanged.
+          yield* refuseOwnEnvironment(localTools, environmentId);
           const tools = inLinkedEnvironment(localTools, environmentId);
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
@@ -1081,12 +1133,21 @@ const threadSendCommand = Command.make("send", {
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
-            return yield* finishRun(tools, {
+            const finished = finishRun(tools, {
               threadId,
               runId: sent.runId,
               json: flags.json,
               followWakes,
             });
+            if (environmentId === undefined) return yield* finished;
+            // Fork: the message is delivered; a wait that breaks off must not read as a failed send.
+            return yield* finished.pipe(
+              Effect.catchTags({
+                ThreadServerUnreachableError: (error) => waitInterrupted(sent, flags.json, error),
+                ThreadToolFailedError: (error) => waitInterrupted(sent, flags.json, error),
+                ThreadToolMissingError: (error) => waitInterrupted(sent, flags.json, error),
+              }),
+            );
           }
           yield* flags.json
             ? printJson(sent)
