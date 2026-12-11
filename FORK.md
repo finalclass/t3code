@@ -312,7 +312,9 @@ routes it to its local handler, so it would reach a local thread with the same i
 Exit codes with `--environment`:
 
 - `0`: sent (with `--wait`, the run completed).
-- `1`: not sent, or with `--wait` the run ended without completing (the message says which).
+- `1`: the send was not confirmed, or with `--wait` the run ended without completing (the message
+  says which). An unconfirmed send may still have arrived (its answer was lost), so a retry is
+  allowed but can deliver the message twice.
 - `2`: with `--wait`, the run waits for an answer (as upstream).
 - `3`: with `--wait`, the message was delivered but the wait broke off (the link or the server
   stopped answering). The message names the run id, and with `--json` stdout holds the send
