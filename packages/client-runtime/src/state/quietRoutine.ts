@@ -945,7 +945,7 @@ export function createQuietRoutineAtoms(input: {
       const stepInput = {
         memo: previous?.memo ?? null,
         need: needOf(get),
-        // @effect-diagnostics-next-line globalDate:off
+        // oxlint-disable-next-line effecttsgo/global-date -- an atom read, outside an Effect runtime.
         now: Date.now(),
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       };

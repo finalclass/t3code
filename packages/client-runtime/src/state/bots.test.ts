@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The hook tests hash the files and run Python on the hook.
+// oxlint-disable effecttsgo/node-builtin-import -- The hook tests hash the files and run Python on the hook.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

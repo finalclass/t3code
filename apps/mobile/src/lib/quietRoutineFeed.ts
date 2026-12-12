@@ -5,14 +5,14 @@ import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,
 } from "@t3tools/client-runtime/state/quiet-routine";
-import { msg } from "gt-react-native";
+import { msg, part, plural } from "gt-react-native";
 
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   threadFeedRunIsUnsettled,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
-} from "./threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 /**
  * Presents the feed with collapsed quiet routine runs left out but for each fold's anchor, then
@@ -41,10 +41,7 @@ export function presentQuietRoutineFeed(
     createdAt: fold.latestAt,
     runId: fold.runId,
     label: resolve(
-      msg(
-        "{count, plural, one {Quiet routine run: nothing new} other {{count} quiet routine runs: nothing new}}",
-        { count: fold.runIds.size },
-      ),
+      msg`${plural({ count: fold.runIds.size }, { one: "Quiet routine run: nothing new", other: part`${{ count: fold.runIds.size }} quiet routine runs: nothing new` })}`,
     ),
     expanded: fold.expanded,
   }));

@@ -1,7 +1,7 @@
 // Import lazily: it loads every Lucide icon to search them.
 import { ProjectIconColor, type ProjectIconOverride } from "@t3tools/contracts";
 import { projectMonogram } from "@t3tools/shared/projectMonogram";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, type Msg, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
@@ -40,37 +40,37 @@ const POPULAR_ICONS: ReadonlyArray<string> = [
   "layers-3",
 ];
 
-const EMOJIS: ReadonlyArray<{ readonly emoji: string; readonly label: string }> = [
-  { emoji: "💻", label: msg("Computer", { $context: "emoji name, project icon" }) },
-  { emoji: "🛠️", label: msg("Tools", { $context: "emoji name, project icon" }) },
-  { emoji: "🚀", label: msg("Rocket", { $context: "emoji name, project icon" }) },
-  { emoji: "🤖", label: msg("Robot", { $context: "emoji name, project icon" }) },
-  { emoji: "✨", label: msg("Sparkles", { $context: "emoji name, project icon" }) },
-  { emoji: "⚡", label: msg("Lightning", { $context: "emoji name, project icon" }) },
-  { emoji: "🌐", label: msg("Web", { $context: "emoji name, project icon" }) },
-  { emoji: "📱", label: msg("Mobile", { $context: "emoji name, project icon" }) },
-  { emoji: "🖥️", label: msg("Desktop", { $context: "emoji name, project icon" }) },
-  { emoji: "⌨️", label: msg("Keyboard", { $context: "emoji name, project icon" }) },
-  { emoji: "⚙️", label: msg("Gear", { $context: "emoji name, project icon" }) },
-  { emoji: "🗄️", label: msg("Database", { $context: "emoji name, project icon" }) },
-  { emoji: "☁️", label: msg("Cloud", { $context: "emoji name, project icon" }) },
-  { emoji: "📦", label: msg("Package", { $context: "emoji name, project icon" }) },
-  { emoji: "📚", label: msg("Books", { $context: "emoji name, project icon" }) },
-  { emoji: "🧪", label: msg("Test tube", { $context: "emoji name, project icon" }) },
-  { emoji: "🔒", label: msg("Lock", { $context: "emoji name, project icon" }) },
-  { emoji: "🎮", label: msg("Game", { $context: "emoji name, project icon" }) },
-  { emoji: "🎵", label: msg("Music", { $context: "emoji name, project icon" }) },
-  { emoji: "🎬", label: msg("Movie", { $context: "emoji name, project icon" }) },
-  { emoji: "🖼️", label: msg("Picture", { $context: "emoji name, project icon" }) },
-  { emoji: "🛍️", label: msg("Shopping", { $context: "emoji name, project icon" }) },
-  { emoji: "🔥", label: msg("Fire", { $context: "emoji name, project icon" }) },
-  { emoji: "💡", label: msg("Idea", { $context: "emoji name, project icon" }) },
-  { emoji: "🧩", label: msg("Puzzle", { $context: "emoji name, project icon" }) },
-  { emoji: "📊", label: msg("Chart", { $context: "emoji name, project icon" }) },
-  { emoji: "🧠", label: msg("Brain", { $context: "emoji name, project icon" }) },
-  { emoji: "🦄", label: msg("Unicorn", { $context: "emoji name, project icon" }) },
-  { emoji: "🐙", label: msg("Octopus", { $context: "emoji name, project icon" }) },
-  { emoji: "🌱", label: msg("Seedling", { $context: "emoji name, project icon" }) },
+const EMOJIS: ReadonlyArray<{ readonly emoji: string; readonly label: string | Msg }> = [
+  { emoji: "💻", label: msg({ context: "emoji name, project icon" })`Computer` },
+  { emoji: "🛠️", label: msg({ context: "emoji name, project icon" })`Tools` },
+  { emoji: "🚀", label: msg({ context: "emoji name, project icon" })`Rocket` },
+  { emoji: "🤖", label: msg({ context: "emoji name, project icon" })`Robot` },
+  { emoji: "✨", label: msg({ context: "emoji name, project icon" })`Sparkles` },
+  { emoji: "⚡", label: msg({ context: "emoji name, project icon" })`Lightning` },
+  { emoji: "🌐", label: msg({ context: "emoji name, project icon" })`Web` },
+  { emoji: "📱", label: msg({ context: "emoji name, project icon" })`Mobile` },
+  { emoji: "🖥️", label: msg({ context: "emoji name, project icon" })`Desktop` },
+  { emoji: "⌨️", label: msg({ context: "emoji name, project icon" })`Keyboard` },
+  { emoji: "⚙️", label: msg({ context: "emoji name, project icon" })`Gear` },
+  { emoji: "🗄️", label: msg({ context: "emoji name, project icon" })`Database` },
+  { emoji: "☁️", label: msg({ context: "emoji name, project icon" })`Cloud` },
+  { emoji: "📦", label: msg({ context: "emoji name, project icon" })`Package` },
+  { emoji: "📚", label: msg({ context: "emoji name, project icon" })`Books` },
+  { emoji: "🧪", label: msg({ context: "emoji name, project icon" })`Test tube` },
+  { emoji: "🔒", label: msg({ context: "emoji name, project icon" })`Lock` },
+  { emoji: "🎮", label: msg({ context: "emoji name, project icon" })`Game` },
+  { emoji: "🎵", label: msg({ context: "emoji name, project icon" })`Music` },
+  { emoji: "🎬", label: msg({ context: "emoji name, project icon" })`Movie` },
+  { emoji: "🖼️", label: msg({ context: "emoji name, project icon" })`Picture` },
+  { emoji: "🛍️", label: msg({ context: "emoji name, project icon" })`Shopping` },
+  { emoji: "🔥", label: msg({ context: "emoji name, project icon" })`Fire` },
+  { emoji: "💡", label: msg({ context: "emoji name, project icon" })`Idea` },
+  { emoji: "🧩", label: msg({ context: "emoji name, project icon" })`Puzzle` },
+  { emoji: "📊", label: msg({ context: "emoji name, project icon" })`Chart` },
+  { emoji: "🧠", label: msg({ context: "emoji name, project icon" })`Brain` },
+  { emoji: "🦄", label: msg({ context: "emoji name, project icon" })`Unicorn` },
+  { emoji: "🐙", label: msg({ context: "emoji name, project icon" })`Octopus` },
+  { emoji: "🌱", label: msg({ context: "emoji name, project icon" })`Seedling` },
 ];
 
 // ProjectMonogramText's pattern; the server also allows at most two glyphs.
@@ -86,10 +86,10 @@ function searchIcons(query: string): ReadonlyArray<string> {
 
 type Mode = ProjectIconOverride["kind"];
 
-const MODES: ReadonlyArray<{ readonly mode: Mode; readonly label: string }> = [
-  { mode: "lucide", label: msg("Icon", { $context: "project icon kind" }) },
-  { mode: "emoji", label: msg("Emoji", { $context: "project icon kind" }) },
-  { mode: "monogram", label: msg("Initials", { $context: "project icon kind" }) },
+const MODES: ReadonlyArray<{ readonly mode: Mode; readonly label: string | Msg }> = [
+  { mode: "lucide", label: msg({ context: "project icon kind" })`Icon` },
+  { mode: "emoji", label: msg({ context: "project icon kind" })`Emoji` },
+  { mode: "monogram", label: msg({ context: "project icon kind" })`Initials` },
 ];
 
 function Choice(props: {
@@ -170,8 +170,8 @@ export default function BotIconPicker(props: {
       {value.kind === "lucide" ? (
         <>
           <TextInput
-            accessibilityLabel={gt("Search icons")}
-            placeholder={gt("Search icons")}
+            accessibilityLabel={gt`Search icons`}
+            placeholder={gt`Search icons`}
             placeholderTextColorClassName="accent-placeholder"
             cursorColorClassName="accent-focus"
             autoCapitalize="none"
@@ -218,8 +218,8 @@ export default function BotIconPicker(props: {
             ))}
           </View>
           <TextInput
-            accessibilityLabel={gt("Paste another emoji")}
-            placeholder={gt("Paste another emoji")}
+            accessibilityLabel={gt`Paste another emoji`}
+            placeholder={gt`Paste another emoji`}
             placeholderTextColorClassName="accent-placeholder"
             cursorColorClassName="accent-focus"
             className={inputClassName}
@@ -236,8 +236,8 @@ export default function BotIconPicker(props: {
       {value.kind === "monogram" ? (
         <>
           <TextInput
-            accessibilityLabel={gt("Initials")}
-            placeholder={gt("Initials")}
+            accessibilityLabel={gt`Initials`}
+            placeholder={gt`Initials`}
             placeholderTextColorClassName="accent-placeholder"
             cursorColorClassName="accent-focus"
             autoCorrect={false}
@@ -253,7 +253,7 @@ export default function BotIconPicker(props: {
           />
           {initialsValid ? null : (
             <Text className="text-sm text-danger-foreground">
-              {gt("Use one or two letters or digits.")}
+              {gt`Use one or two letters or digits.`}
             </Text>
           )}
         </>

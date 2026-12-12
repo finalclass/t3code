@@ -1,9 +1,9 @@
 # Private fork: bots
 
-This fork is upstream T3 Code v0.1.13 plus one client patch and one small CLI patch. The client
+This fork is upstream T3 Code v0.1.16 plus one client patch and one small CLI patch. The client
 patch adds **bots**: long-lived coordinator threads that sit as one row of icons above the sidebar
 thread list. The server, `packages/contracts`, the wire protocol and server-side persistence are
-untouched. The patched web client runs against an unmodified v0.1.13 server. The CLI patch
+untouched. The patched web client runs against an unmodified v0.1.16 server. The CLI patch
 (`t3 thread send --environment`, below) changes only the `t3` command line client, which also runs
 against the unmodified server.
 
@@ -130,18 +130,26 @@ New files (all of the logic):
 
 Upstream files touched (keep these in mind when rebasing):
 
-| File                                         | Lines   | Why                                                                                                                                                                                                                                                                                       |
-| -------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src/components/Sidebar.tsx`        | +6 / −3 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps `projectGroups` with `withoutBotGroups` in the project filter options and in the stored-scope resolution. Renders `<BotStrip />` under the thread header. |
-| `apps/web/src/components/CommandPalette.tsx` | +2      | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                                                                        |
-| `apps/web/src/routes/__root.tsx`             | +2      | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                           |
-| `packages/client-runtime/package.json`       | +12     | Export entries for `./state/bots`, `./state/bot-model` and `./state/add-bot`.                                                                                                                                                                                                             |
+| File                                         | Lines    | Why                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src/components/Sidebar.tsx`        | +10 / −3 | Two imports. Wraps `useQuietThreadShells()` with `useWithoutBotThreads` to hide bot threads from every section and count. Wraps the groups given to `resolveSidebarProjectScope` (the stored filter) and to `<SidebarProjectScopeMenu scopeGroups>` (the filter's options) with `withoutBotGroups`. Renders `<BotStrip />` under the thread header. |
+| `apps/web/src/components/CommandPalette.tsx` | +2       | One import, plus pushing the "Add bot" action after "Add project".                                                                                                                                                                                                                                                                                  |
+| `apps/web/src/routes/__root.tsx`             | +2       | One import, plus mounting `<AddBotDialogHost />` beside the other dialog hosts.                                                                                                                                                                                                                                                                     |
+| `packages/client-runtime/package.json`       | +12      | Export entries for `./state/bots`, `./state/bot-model` and `./state/add-bot`.                                                                                                                                                                                                                                                                       |
 
 The Android app's files are listed in [its own section](#android-app).
 
-New UI strings are wrapped for gt-react, but the translation catalogs were not regenerated, to avoid
-touching ten upstream JSON files. They render in English in every locale. The first message and the
-`AGENTS.md` template are deliberately Polish.
+`knip.jsonc` ignores `apps/mobile-nitro/scripts/ios-release-identity.ts`: only upstream's
+`mobile-nitro-cd.yml` runs it, and merges into the fork drop that workflow.
+
+**Translations.** The fork's UI strings are in upstream's catalogs
+(`apps/{web,mobile}/src/i18n/translations/*.json`), because `check:changed` fails on a missing key.
+Their values are English in every language. They sit in one block at the top of each file, and
+upstream's keys keep upstream's order, so a merge rarely conflicts. `vp run i18n:generate` reorders
+the whole file, so after changing the fork's strings, or when a merge leaves keys missing, run it,
+take the new keys from its output, restore the files, add those keys to the top block and run
+`vp fmt` on them. `vp run i18n:check` must pass. The first message and the `AGENTS.md` template are
+deliberately Polish.
 
 ## Quiet routine runs
 
@@ -266,20 +274,24 @@ New files:
 
 Upstream files touched (all marked `// Fork:`):
 
-| File                                                                  | Lines     | Why                                                                                                                                                                  |
-| --------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src/state/threads.ts`                                       | +6        | One import and the `quietRoutine` atoms built on the thread shell and details atoms.                                                                                 |
-| `apps/mobile/src/state/threads.ts`                                    | +6        | The same for Android.                                                                                                                                                |
-| `apps/web/src/components/ThreadNotificationCoordinator.tsx`           | +91 / −6  | Watches each bot thread's quiet routine view, holds a completion while it is told, marks an empty quiet run `quiet` for the gate, and keeps held completions by run. |
-| `apps/web/src/components/ThreadNotificationCoordinator.logic.ts`      | +10       | `observePast`: the gate tells a deferred completion, dropping one woken by background work.                                                                          |
-| `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts` | +23       | Two tests of `observePast`.                                                                                                                                          |
-| `apps/web/src/components/ChatView.tsx`                                | +5        | One import; lists the empty quiet runs from the full thread state and passes them to `MessagesTimeline`.                                                             |
-| `apps/web/src/components/chat/MessagesTimeline.logic.ts`              | +10 / −1  | One import, the `quietRoutineRunIds` input; `deriveMessagesTimelineRowsWithState` builds rows through `deriveQuietRoutineTimelineRows`.                              |
-| `apps/web/src/components/chat/MessagesTimeline.tsx`                   | +9 / −3   | The `quietRoutineRunIds` prop, passed to the row derivation; a turn fold's toggle anchors on the clicked row's id.                                                   |
-| `apps/web/src/components/chat/timelineRowContext.ts`                  | +2 / −1   | `onToggleTurnFold` takes the row's id as an optional anchor.                                                                                                         |
-| `apps/web/src/components/chat/MessagesTimeline.browser.test.tsx`      | +22       | One test: a quiet fold's toggle anchors on its own row.                                                                                                              |
-| `apps/mobile/src/features/threads/ThreadFeed.tsx`                     | +38 / −16 | Imports; `useThreadFeedPresentation` presents the feed through `presentQuietRoutineFeed` with the empty quiet runs; a run fold's toggle anchors on the row's id.     |
-| `packages/client-runtime/package.json`                                | +4        | Export entry for `./state/quiet-routine`.                                                                                                                            |
+| File                                                                  | Lines     | Why                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src/state/threads.ts`                                       | +6        | One import and the `quietRoutine` atoms built on the thread shell and details atoms.                                                                                                                                                                                                                                                                                |
+| `apps/mobile/src/state/threads.ts`                                    | +6        | The same for Android.                                                                                                                                                                                                                                                                                                                                               |
+| `apps/web/src/components/ThreadNotificationCoordinator.tsx`           | +102 / −9 | Watches each bot thread's quiet routine view, holds a completion while it is told, marks an empty quiet run `quiet` for the gate, and keeps held completions by run. Upstream also silences threads outside the tab's project filter; a bot's own thread always counts as inside it, and a stored filter on a bot project reads as all projects, as in the sidebar. |
+| `apps/web/src/components/ThreadNotificationCoordinator.logic.ts`      | +10       | `observePast`: the gate tells a deferred completion, dropping one woken by background work.                                                                                                                                                                                                                                                                         |
+| `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts` | +23       | Two tests of `observePast`.                                                                                                                                                                                                                                                                                                                                         |
+| `apps/web/src/components/ChatView.tsx`                                | +5        | One import; lists the empty quiet runs from the full thread state and passes them to `MessagesTimeline`.                                                                                                                                                                                                                                                            |
+| `apps/web/src/components/chat/MessagesTimeline.logic.ts`              | +10 / −1  | One import, the `quietRoutineRunIds` input; `deriveMessagesTimelineRowsWithState` builds rows through `deriveQuietRoutineTimelineRows`.                                                                                                                                                                                                                             |
+| `apps/web/src/components/chat/MessagesTimeline.tsx`                   | +9 / −3   | The `quietRoutineRunIds` prop, passed to the row derivation; a turn fold's toggle anchors on the clicked row's id.                                                                                                                                                                                                                                                  |
+| `apps/web/src/components/chat/timelineRowContext.ts`                  | +2 / −1   | `onToggleTurnFold` takes the row's id as an optional anchor.                                                                                                                                                                                                                                                                                                        |
+| `apps/web/src/components/chat/MessagesTimeline.browser.test.tsx`      | +22       | One test: a quiet fold's toggle anchors on its own row.                                                                                                                                                                                                                                                                                                             |
+| `apps/mobile/src/features/threads/ThreadFeed.tsx`                     | +41 / −21 | Imports; `useThreadFeedPresentation` presents the feed through `presentQuietRoutineFeed` with the empty quiet runs; a run fold's toggle anchors on the row's id.                                                                                                                                                                                                    |
+| `packages/client-runtime/package.json`                                | +4        | Export entry for `./state/quiet-routine`.                                                                                                                                                                                                                                                                                                                           |
+
+Two upstream tests changed as well: `ThreadNotificationCoordinator.badge.browser.test.ts` gained a test
+that a bot outside the tab's project filter still notifies, and the `../state/threads` mock in
+`apps/mobile/src/lib/filePreview.test.ts` gained the `quietRoutine` atoms the feed reads.
 
 The fork's own `BotStrip.tsx` files (web and Android) and the template in `bots.ts` changed too.
 
@@ -300,14 +312,20 @@ to wake a bot that lives on another machine. Without the flag the command behave
 upstream.
 
 How it works: the CLI already talks to the running server's MCP endpoint as a client. With the flag
-it adds `environmentId` to each tool call it makes (`t3_thread_read`, `t3_thread_send`, and with
-`--wait` the waits too), the same argument an agent passes to `t3_thread_send`. The server's tool
+it adds `environmentId` to each tool call it makes (`t3_thread_read`, `t3_pending_request`,
+`t3_thread_send`, and with `--wait` the waits too), the same argument an agent passes to `t3_thread_send`. The server's tool
 routing (`McpToolAccess` → `PeerForwarding`) then forwards the call over the link. No server change
 is needed. Refusals come from the server and are prefixed with `Linked environment <id>:`
 (an unknown or unlinked environment, linked environments switched off, the peer offline, no such
 thread); the command exits non-zero. An empty id is rejected before stdin is read. Before sending,
 the CLI asks the server for its own id (`t3_environment_read`) and refuses that id: the server
 routes it to its local handler, so it would reach a local thread with the same id.
+
+**A thread that waits on a question.** Since v0.1.16 upstream's `send` answers the thread's pending
+question with the message instead of queueing it, with or without `--environment`: it prints
+`Answered.`, or with `--json` `{threadId, requestId, delivery: "answered"}` (no `runId`). When
+several questions wait at once it sends nothing and exits `1`. A daemon's wake sent while a bot
+waits for the user's answer is therefore taken as that answer.
 
 Exit codes with `--environment`:
 
@@ -317,8 +335,8 @@ Exit codes with `--environment`:
   allowed but can deliver the message twice.
 - `2`: with `--wait`, the run waits for an answer (as upstream).
 - `3`: with `--wait`, the message was delivered but the wait broke off (the link or the server
-  stopped answering). The message names the run id, and with `--json` stdout holds the send
-  result. Retry the wait, not the send. Without `--environment`, a broken wait still exits `1`.
+  stopped answering). The message names the run id (or says the question was answered), and with
+  `--json` stdout holds the send result. Retry the wait, not the send. Without `--environment`, a broken wait still exits `1`.
 
 Delivery is **at least once**. When the send's answer is lost (exit `1` after the server already
 queued the message), a retry delivers it again. The receiving bot recognises a repeat by an id the
@@ -327,8 +345,9 @@ sender puts in the message text.
 Upstream files touched (each change marked `// Fork:`):
 
 - `apps/server/src/cli/thread.ts`: the `--environment` flag, `decodeEnvironmentId`,
-  `refuseOwnEnvironment`, `inLinkedEnvironment` (wraps the tool client), and
-  `ThreadWaitInterruptedError` (exit code 3) with its entry in `ThreadCliError`; about 110 lines.
+  `refuseOwnEnvironment`, `inLinkedEnvironment` (wraps the tool client), `waitAfterDelivery` (around
+  both waits: after a send and after an answer) and `ThreadWaitInterruptedError` (exit code 3) with
+  its entry in `ThreadCliError`; about 140 lines.
 - `apps/server/src/cli/thread.test.ts`: tests at the end of the file.
 
 **Merging upstream:** if upstream adds its own `--environment` to `thread send`, drop this patch and
@@ -341,7 +360,7 @@ instead of over it. Build the bundle (the version must match the running server)
 
 ```sh
 cd ~/.t3/projects/t3/apps/server
-APP_VERSION=0.1.13 mise exec node@26.13.1 -- ../../node_modules/.bin/vp pack
+APP_VERSION=0.1.16 mise exec node@26.14.0 -- ../../node_modules/.bin/vp pack
 ```
 
 `dist/bin.mjs` loads its external packages from the checkout's `node_modules`, so run it in place
@@ -349,7 +368,7 @@ through a launcher, for example `~/.local/bin/t3-fork`:
 
 ```sh
 #!/bin/sh
-exec /home/sel/.local/share/mise/installs/node/26.13.1/bin/node \
+exec /home/sel/.local/share/mise/installs/node/26.14.0/bin/node \
   /home/sel/.t3/projects/t3/apps/server/dist/bin.mjs "$@"
 ```
 
@@ -364,20 +383,20 @@ state.
 
 ## Build and install
 
-Use the toolchain pinned for this checkout (Node 26.13.1, pnpm 12.14.0):
+Use the toolchain pinned for this checkout (Node 26.14.0, pnpm 12.26.0):
 
 ```sh
 cd ~/.t3/projects/t3
-mise exec node@26.13.1 pnpm@12.14.0 -- pnpm install --frozen-lockfile
+mise exec node@26.14.0 pnpm@12.26.0 -- pnpm install --frozen-lockfile
 cd apps/web
-mise exec node@26.13.1 pnpm@12.14.0 -- env PATH="$PWD/../../node_modules/.bin:$PATH" vp build
+mise exec node@26.14.0 pnpm@12.26.0 -- env PATH="$PWD/../../node_modules/.bin:$PATH" vp build
 ```
 
 The output goes to `apps/web/dist/`, which has the same layout as the installed client. To install,
 replace the runtime's client folder with it, keeping a backup:
 
 ```sh
-RT=~/.t3/runtime/versions/0.1.13
+RT=~/.t3/runtime/versions/0.1.16
 mv "$RT/client" "$RT/client.upstream"
 cp -a ~/.t3/projects/t3/apps/web/dist "$RT/client"
 ```
@@ -386,18 +405,21 @@ Then reload the T3 Code tab. If the old client still loads, restart the service.
 
 To roll back, move `client.upstream` back into place.
 
-Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.13 build.
+Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.16 build.
 The CLI patch is installed separately (see `t3 thread send --environment`).
 An upstream update installs a fresh `versions/<new>/client`, which drops the patch. Rebase this
 branch onto the new tag, rebuild, and copy again.
 
-Checks for the touched packages: `vp run check:changed` from the repo root.
+Checks, from the repo root: `vp run check` (format, lint and types of the whole workspace) and
+`vp run check:changed v0.1.16` (the weekly update runs this one with the merged tag; it adds knip,
+translations and tests).
 
 ## Android app
 
 The fork builds its own Android app, **Boty** (`com.finalclass.t3boty`), which installs beside the
 official one. It is upstream's React Native app (`apps/mobile`) with the fork's name and icon, plus
-the bot strip above the thread list. It holds no server address: pair it with a server in the app.
+the bot strip above the thread list. Upstream's second mobile client, `apps/mobile-nitro`, is a
+trial and has none of the fork's changes. The app holds no server address: pair it with a server in the app.
 
 - **Download:** <https://github.com/finalclass/t3code/releases/latest/download/boty.apk>. The fork is
   public, so the APK is too.
@@ -473,7 +495,9 @@ When moving to a new upstream tag:
    unloaded settled threads), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build
-   stops if upstream renamed the icons that `apps/mobile/fork/androidConfig.ts` replaces.
+   stops if upstream renamed or dropped the icons that `apps/mobile/fork/androidConfig.ts` replaces
+   (v0.1.16 dropped the splash image). No check or test covers that, so run it before building:
+   `T3CODE_FORK_ANDROID_VERSION_CODE=1 vp exec expo config --json` in `apps/mobile`.
 3. Keep `lucide-react-native` in `apps/mobile/package.json` at the same version as `lucide-react` in
    `apps/web/package.json`, so the app has every icon the web client offers. Then run `pnpm install`.
 4. Compare the toolchain and `gradlew` flags with upstream's `apps/mobile/eas.json`.

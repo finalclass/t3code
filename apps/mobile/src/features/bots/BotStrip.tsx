@@ -29,10 +29,10 @@ const DOT_CLASS_NAME = {
 } as const;
 
 const DOT_LABEL = {
-  attention: msg("needs you", { $context: "bot status, read after its name" }),
-  failed: msg("failed", { $context: "bot status, read after its name" }),
-  unread: msg("done", { $context: "bot status, read after its name" }),
-  working: msg("working", { $context: "bot status, read after its name" }),
+  attention: msg({ context: "bot status, read after its name" })`needs you`,
+  failed: msg({ context: "bot status, read after its name" })`failed`,
+  unread: msg({ context: "bot status, read after its name" })`done`,
+  working: msg({ context: "bot status, read after its name" })`working`,
 } as const;
 
 function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_NAME | null {
@@ -44,11 +44,15 @@ function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_N
       return "attention";
     case "failed":
       return "failed";
+    case "preparing":
     case "working":
       return "working";
     case "ready":
       return threadHasUnseenCompletion(thread) ? "unread" : null;
     case "waiting":
+    case "connecting":
+    case "reconnecting":
+    case "offline":
       return null;
   }
 }
@@ -99,7 +103,7 @@ export function BotStrip(props: {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        accessibilityLabel={gt("Bots")}
+        accessibilityLabel={gt`Bots`}
         contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 4 }}
       >
         {bots.map((bot) => (
@@ -163,7 +167,7 @@ function BotButton({
   const label =
     environmentLabel === null
       ? project.title
-      : gt("{bot} on {environment}", { bot: project.title, environment: environmentLabel });
+      : gt`${{ bot: project.title }} on ${{ environment: environmentLabel }}`;
 
   const hides = useRef(0);
   const lastTap = useRef<StripTap | null>(null);
@@ -221,15 +225,15 @@ function BotButton({
         const failure = await startBot(project);
         starting.current = false;
         if (failure !== null) {
-          Dialog.alert(gt("Couldn't start the bot"), failure);
+          Dialog.alert(gt`Couldn't start the bot`, failure);
           return;
         }
         if (stillWanted()) onOpen();
         return;
       case "error":
         Dialog.alert(
-          gt("Couldn't open the bot"),
-          gt("Check the connection to its server and try again."),
+          gt`Couldn't open the bot`,
+          gt`Check the connection to its server and try again.`,
         );
     }
   };

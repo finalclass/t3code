@@ -18,7 +18,7 @@ import {
 import type * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 import { scopeProjectRef, scopeThreadRef } from "../environment/scoped.ts";
 import { thrownErrorMessage } from "../errors/translatable.ts";
@@ -66,7 +66,7 @@ type CommandResult = AtomCommandResult<unknown, unknown>;
 
 /** What adding a bot needs from the client's state and commands. */
 export interface AddBotClient {
-  readonly m: MFunctionType;
+  readonly m: M;
   readonly readProjects: () => ReadonlyArray<EnvironmentProject>;
   readonly readNewProjectsRoot: (environmentId: EnvironmentId) => string | null | undefined;
   readonly hasScope: (environmentId: EnvironmentId, scope: AuthEnvironmentScope) => boolean;
@@ -271,9 +271,7 @@ export async function createBotProject(
   ) {
     throw new AddBotError({
       message: m(
-        msg("The folder {folder} already exists. Pick another name or move the folder away.", {
-          folder: check.workspaceRoot,
-        }),
+        msg`The folder ${{ folder: check.workspaceRoot }} already exists. Pick another name or move the folder away.`,
       ),
     });
   }
@@ -394,7 +392,7 @@ async function finishBotOnce(
     if (written._tag !== "Success") unwritten.push(file.relativePath);
   }
 
-  // @effect-diagnostics-next-line globalDate:off - a promise flow, outside an Effect runtime.
+  // oxlint-disable-next-line effecttsgo/global-date -- a promise flow, outside an Effect runtime.
   const createdAt = new Date().toISOString();
   const text =
     botFirstMessage(name) +

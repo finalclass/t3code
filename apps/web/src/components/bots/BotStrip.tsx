@@ -43,10 +43,10 @@ const DOT_CLASS_NAME = {
 } as const;
 
 const DOT_LABEL = {
-  attention: msg("needs you", { $context: "bot status, read after its name" }),
-  failed: msg("failed", { $context: "bot status, read after its name" }),
-  unread: msg("done", { $context: "bot status, read after its name" }),
-  working: msg("working", { $context: "bot status, read after its name" }),
+  attention: msg({ context: "bot status, read after its name" })`needs you`,
+  failed: msg({ context: "bot status, read after its name" })`failed`,
+  unread: msg({ context: "bot status, read after its name" })`done`,
+  working: msg({ context: "bot status, read after its name" })`working`,
 } as const;
 
 const BUTTON_CLASS_NAME =
@@ -75,7 +75,7 @@ export function BotStrip() {
 
   return (
     <nav
-      aria-label={gt("Bots")}
+      aria-label={gt`Bots`}
       className="mt-1 flex items-center gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {bots.map((bot) => {
@@ -87,22 +87,19 @@ export function BotStrip() {
             openThreadKey={openThreadKey}
             label={
               showEnvironment && environmentLabel !== null
-                ? gt("{bot} on {environment}", {
-                    bot: bot.project.title,
-                    environment: environmentLabel,
-                  })
+                ? gt`${{ bot: bot.project.title }} on ${{ environment: environmentLabel }}`
                 : bot.project.title
             }
           />
         );
       })}
       <SharedTooltipTrigger
-        label={gt("Add bot")}
+        label={gt`Add bot`}
         side="bottom"
         render={
           <button
             type="button"
-            aria-label={gt("Add bot")}
+            aria-label={gt`Add bot`}
             onClick={openAddBotDialog}
             className={cn(
               BUTTON_CLASS_NAME,

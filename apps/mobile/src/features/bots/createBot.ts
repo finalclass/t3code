@@ -193,13 +193,8 @@ export function confirmFinishBot(bot: Bot, environment: string | null): Promise<
     Dialog.confirm({
       title:
         environment === null
-          ? m(msg("Finish setting up {bot}?", { bot: bot.project.title }))
-          : m(
-              msg("Finish setting up {bot} on {environment}?", {
-                bot: bot.project.title,
-                environment,
-              }),
-            ),
+          ? m(msg`Finish setting up ${{ bot: bot.project.title }}?`)
+          : m(msg`Finish setting up ${{ bot: bot.project.title }} on ${{ environment }}?`),
       message: m(
         msg(
           "The server has no thread for this bot. If its setup stopped part way, this writes its missing files and starts it. If its thread was deleted, it can't start again: archive the bot and add a new one instead.",

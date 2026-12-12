@@ -9,7 +9,7 @@ export function addBotPaletteItem(gt: ReturnType<typeof useGT>): CommandPaletteA
     kind: "action",
     value: "action:add-bot",
     searchTerms: ["add bot", "new bot", "create bot", "coordinator", "agent"],
-    title: gt("Add bot"),
+    title: gt`Add bot`,
     icon: <BotIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       openAddBotDialog();

@@ -130,11 +130,11 @@ function AddBotDialog() {
     submitting || created !== null
       ? null
       : check.problem === "taken"
-        ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
+        ? gt`A bot with the folder ${{ folder: check.folder }} already exists there.`
         : check.problem === "no-folder-name"
-          ? gt("Use at least one letter or digit in the name.")
+          ? gt`Use at least one letter or digit in the name.`
           : check.problem === "no-home" && environmentId !== null
-            ? gt("This environment doesn't say where its T3 Code home is.")
+            ? gt`This environment doesn't say where its T3 Code home is.`
             : null;
 
   const canSubmit =
@@ -160,7 +160,7 @@ function AddBotDialog() {
       setError(
         isAddBotError(cause)
           ? cause.message
-          : (thrownErrorMessage(cause, m) ?? gt("An error occurred.")),
+          : (thrownErrorMessage(cause, m) ?? gt`An error occurred.`),
       );
       setSubmitting(false);
     }
@@ -200,7 +200,7 @@ function AddBotDialog() {
                     type="button"
                     variant="outline"
                     size="icon"
-                    aria-label={gt("Choose bot icon")}
+                    aria-label={gt`Choose bot icon`}
                     disabled={submitting}
                     onClick={() => setPickerOpen(true)}
                   >
@@ -249,7 +249,7 @@ function AddBotDialog() {
                       label: option.label,
                     }))}
                   >
-                    <SelectTrigger aria-label={gt("Environment to add the bot to")}>
+                    <SelectTrigger aria-label={gt`Environment to add the bot to`}>
                       {environment ? (
                         <EnvironmentMachineIcon kind={environment.machine} className="size-3.5" />
                       ) : null}
@@ -279,16 +279,13 @@ function AddBotDialog() {
                       />
                     ) : null}
                     <span className="truncate">
-                      {environment?.label ?? gt("No environment available")}
+                      {environment?.label ?? gt`No environment available`}
                     </span>
                   </span>
                 )}
                 {environmentUnavailable && environment ? (
                   <p className="text-destructive-foreground text-xs">
-                    {gt("{environment} is not connected ({status}). Wait for it or pick another.", {
-                      environment: environment.label,
-                      status: environment.status,
-                    })}
+                    {gt`${{ environment: environment.label }} is not connected (${{ status: environment.status }}). Wait for it or pick another.`}
                   </p>
                 ) : null}
               </div>

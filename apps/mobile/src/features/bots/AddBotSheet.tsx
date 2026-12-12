@@ -106,11 +106,11 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
     submitting || sent !== null
       ? null
       : check.problem === "taken"
-        ? gt("A bot with the folder {folder} already exists there.", { folder: check.folder })
+        ? gt`A bot with the folder ${{ folder: check.folder }} already exists there.`
         : check.problem === "no-folder-name"
-          ? gt("Use at least one letter or digit in the name.")
+          ? gt`Use at least one letter or digit in the name.`
           : check.problem === "no-home" && environmentId !== null
-            ? gt("This environment doesn't say where its T3 Code home is.")
+            ? gt`This environment doesn't say where its T3 Code home is.`
             : null;
 
   const canSubmit =
@@ -182,11 +182,11 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
           <SafeAreaView style={{ flex: 1 }}>
             <SheetHeader
               presentation="inline"
-              title={gt("Add bot")}
+              title={gt`Add bot`}
               onCancel={close}
               dismissDisabled={submitting || resuming}
               confirm={{
-                label: submitting ? gt("Adding…") : sent !== null ? gt("Retry") : gt("Add bot"),
+                label: submitting ? gt`Adding…` : sent !== null ? gt`Retry` : gt`Add bot`,
                 onPress: () => void submit(),
                 disabled: !canSubmit,
                 loading: submitting,
@@ -208,7 +208,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                   <View className="flex-row items-center gap-2">
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={gt("Choose bot icon")}
+                      accessibilityLabel={gt`Choose bot icon`}
                       accessibilityState={{ expanded: pickerOpen, disabled: submitting }}
                       disabled={submitting}
                       onPress={() => setPickerOpen((open) => !open)}
@@ -227,7 +227,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                       )}
                     </Pressable>
                     <TextInput
-                      accessibilityLabel={gt("Name")}
+                      accessibilityLabel={gt`Name`}
                       autoFocus
                       editable={!submitting && sent === null}
                       placeholderTextColorClassName="accent-placeholder"
@@ -261,12 +261,12 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                   </Text>
                   {environmentOptions.length === 0 ? (
                     <Text className="text-sm text-foreground-muted">
-                      {gt("No environment available")}
+                      {gt`No environment available`}
                     </Text>
                   ) : (
                     <View
                       accessibilityRole="radiogroup"
-                      accessibilityLabel={gt("Environment to add the bot to")}
+                      accessibilityLabel={gt`Environment to add the bot to`}
                       className="overflow-hidden rounded-xl"
                     >
                       {environmentOptions.map((option, index) => (
@@ -283,10 +283,7 @@ function AddBotSheet(props: { readonly onClose: () => void }) {
                   )}
                   {environmentUnavailable && environment ? (
                     <Text className="text-sm text-danger-foreground">
-                      {gt(
-                        "{environment} is not connected ({status}). Wait for it or pick another.",
-                        { environment: environment.label, status: environment.status },
-                      )}
+                      {gt`${{ environment: environment.label }} is not connected (${{ status: environment.status }}). Wait for it or pick another.`}
                     </Text>
                   ) : null}
                 </View>
@@ -352,7 +349,7 @@ export function AddBotButton() {
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Add bot")}
+        accessibilityLabel={gt`Add bot`}
         className="h-[44px] w-[44px] items-center justify-center rounded-xl active:bg-subtle"
         onPress={() => setOpen(true)}
       >

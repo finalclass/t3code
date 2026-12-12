@@ -7,7 +7,7 @@ import {
   placeQuietRoutineFolds,
 } from "@t3tools/client-runtime/state/quiet-routine";
 import { Atom } from "effect/reactivity";
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 import type { TimelineEntry } from "../../session-logic";
@@ -65,10 +65,7 @@ export function deriveQuietRoutineTimelineRows<Input extends QuietRoutineRowsInp
       createdAt: fold.latestAt,
       runId: fold.runId,
       label: resolve(
-        msg(
-          "{count, plural, one {Quiet routine run: nothing new} other {{count} quiet routine runs: nothing new}}",
-          { count: fold.runIds.size },
-        ),
+        msg`${plural({ count: fold.runIds.size }, { one: "Quiet routine run: nothing new", other: part`${{ count: fold.runIds.size }} quiet routine runs: nothing new` })}`,
       ),
       expanded: fold.expanded,
     }),
@@ -82,6 +79,9 @@ const NO_RUN_IDS_ATOM = Atom.make(NO_RUN_IDS).pipe(Atom.withLabel("quiet-routine
  * Read from the full thread state, which holds the final text of entries loaded with older
  * history; the thread structure leaves that text out.
  */
-export function useQuietRoutineRunIds(ref: ScopedThreadRef | null): ReadonlySet<RunId> {
-  return useAtomValue(ref === null ? NO_RUN_IDS_ATOM : quietRoutine.quietRunIdsAtom(ref));
+export function useQuietRoutineRunIds(
+  ref: ScopedThreadRef | null,
+  atoms: Pick<typeof quietRoutine, "quietRunIdsAtom"> = quietRoutine,
+): ReadonlySet<RunId> {
+  return useAtomValue(ref === null ? NO_RUN_IDS_ATOM : atoms.quietRunIdsAtom(ref));
 }

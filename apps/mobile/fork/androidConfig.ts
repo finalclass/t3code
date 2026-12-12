@@ -6,7 +6,6 @@ const REPLACEMENTS: Readonly<Record<string, string>> = {
   "./assets/android-icon-foreground.png": "./fork/assets/icon-foreground.png",
   "./assets/android-icon-mark.png": "./fork/assets/icon-foreground.png",
   "./assets/android-notification-icon.png": "./fork/assets/icon-notification.png",
-  "./assets/android-splash-icon-prod.png": "./fork/assets/icon-splash.png",
   // The adaptive icon's background.
   "#000000": "#0F766E",
 };

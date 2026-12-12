@@ -4,7 +4,10 @@ import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts"
 import { describe, expect, it } from "vite-plus/test";
 
 import { presentQuietRoutineFeed } from "./quietRoutineFeed";
-import { deriveThreadFeedPresentation, type ThreadFeedEntry } from "./threadActivity";
+import {
+  deriveThreadFeedPresentation,
+  type ThreadFeedEntry,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 const TAG = "[[cicha-rutyna]]";
 const EMPTY = "[[nic-nowego]]";
