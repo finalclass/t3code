@@ -3247,6 +3247,7 @@ function useThreadFeedPresentation(
 ) {
   const [feedCache] = useState(createThreadFeedCache);
   const messages = useMessages();
+  const locale = useLocale();
   // Fork: only the classifier's empty quiet routine runs fold; see FORK.md.
   const quietRunIds = useAtomValue(
     quietRoutine.quietRunIdsAtom({
@@ -3280,6 +3281,7 @@ function useThreadFeedPresentation(
             windowsHost: props.windowsHost ?? false,
           },
           messages,
+          locale,
         ),
       messages,
     ),
