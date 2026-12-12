@@ -167,9 +167,26 @@ export class ThreadWaitInterruptedError extends Schema.TaggedError<ThreadWaitInt
   }
 }
 
+/**
+ * Fork: exit code 4 after `send --no-answer` found the thread waiting on a question. Nothing was
+ * sent or answered, so a script can keep its message and try again later.
+ */
+export class ThreadAwaitsAnswerError extends Schema.TaggedError<ThreadAwaitsAnswerError>()(
+  "ThreadAwaitsAnswerError",
+  { threadId: ThreadId },
+) {
+  override readonly [Runtime.errorReported] = false;
+  override readonly [Runtime.errorExitCode] = 4;
+
+  override get message(): string {
+    return `Not sent: thread ${this.threadId} is waiting for an answer to a question, and --no-answer is set.`;
+  }
+}
+
 const ThreadCliError = Schema.Union([
-  // Fork: see ThreadWaitInterruptedError.
+  // Fork: see ThreadWaitInterruptedError and ThreadAwaitsAnswerError.
   ThreadWaitInterruptedError,
+  ThreadAwaitsAnswerError,
   ThreadServerNotRunningError,
   ThreadServerUnreachableError,
   ThreadToolFailedError,
@@ -991,6 +1008,13 @@ const environmentFlag = Flag.String("environment").pipe(
   ),
   Flag.optional,
 );
+// Fork: an automatic sender must never answer a question meant for the user.
+const noAnswerFlag = Flag.Boolean("no-answer").pipe(
+  Flag.withDescription(
+    "Never answer a question with the message. If the thread waits on one, send nothing and exit 4.",
+  ),
+  Flag.withDefault(false),
+);
 const decodeEnvironmentIdValue = Schema.decodeUnknownEffect(EnvironmentId);
 const decodeEnvironmentId = (value: Option.Option<string>) =>
   Option.match(value, {
@@ -1232,6 +1256,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
+  noAnswer: boolean,
 ) {
   const { requestIds } = yield* tools.call(
     "t3_pending_request",
@@ -1240,6 +1265,8 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   const [requestId, ...others] = requestIds;
   if (requestId === undefined) return null;
+  // Fork: refused where the message would become an answer, before any question is read.
+  if (noAnswer) return yield* new ThreadAwaitsAnswerError({ threadId });
   if (others.length > 0) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T3 Code.`,
@@ -1275,6 +1302,8 @@ const threadSendCommand = Command.make("send", {
   outputSchema: outputSchemaFlag,
   // Fork: a thread in a linked environment.
   environment: environmentFlag,
+  // Fork: refuse instead of answering a question.
+  noAnswer: noAnswerFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -1296,7 +1325,7 @@ const threadSendCommand = Command.make("send", {
           const tools = inLinkedEnvironment(localTools, environmentId);
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          const requestId = yield* answerPendingQuestion(tools, threadId, message, flags.noAnswer);
           if (requestId !== null) {
             const answered = { threadId, requestId, delivery: "answered" };
             const reportAnswered = flags.json ? printJson(answered) : Console.log("Answered.");

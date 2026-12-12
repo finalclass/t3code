@@ -4,8 +4,8 @@ This fork is upstream T3 Code v0.1.16 plus one client patch and one small CLI pa
 patch adds **bots**: long-lived coordinator threads that sit as one row of icons above the sidebar
 thread list. The server, `packages/contracts`, the wire protocol and server-side persistence are
 untouched. The patched web client runs against an unmodified v0.1.16 server. The CLI patch
-(`t3 thread send --environment`, below) changes only the `t3` command line client, which also runs
-against the unmodified server.
+(`t3 thread send --environment` and `--no-answer`, below) changes only the `t3` command line client,
+which also runs against the unmodified server.
 
 ## What it does
 
@@ -310,7 +310,7 @@ two fold-row files. If upstream adds fields to the thread shell that the strip's
 notification gate's `completedAt` handling, rerun `quietRoutineNotifications.test.ts`, which drives
 the real gate.
 
-## `t3 thread send --environment`
+## `t3 thread send --environment` and `--no-answer`
 
 `t3 thread send --environment <environmentId> <thread> <message>` sends to a thread in a **linked**
 environment (another machine joined with `t3_environment_link`). The `czujka-botow` daemon uses it
@@ -330,8 +330,8 @@ routes it to its local handler, so it would reach a local thread with the same i
 **A thread that waits on a question.** Since v0.1.16 upstream's `send` answers the thread's pending
 question with the message instead of queueing it, with or without `--environment`: it prints
 `Answered.`, or with `--json` `{threadId, requestId, delivery: "answered"}` (no `runId`). When
-several questions wait at once it sends nothing and exits `1`. A daemon's wake sent while a bot
-waits for the user's answer is therefore taken as that answer.
+several questions wait at once it sends nothing and exits `1`. An automatic sender must therefore
+pass `--no-answer` (below), or its message is taken as the user's answer.
 
 Exit codes with `--environment`:
 
@@ -343,22 +343,50 @@ Exit codes with `--environment`:
 - `3`: with `--wait`, the message was delivered but the wait broke off (the link or the server
   stopped answering). The message names the run id (or says the question was answered), and with
   `--json` stdout holds the send result. Retry the wait, not the send. Without `--environment`, a broken wait still exits `1`.
+- `4`: with `--no-answer`, the thread waits on a question; nothing was sent or answered (below).
 
 Delivery is **at least once**. When the send's answer is lost (exit `1` after the server already
 queued the message), a retry delivers it again. The receiving bot recognises a repeat by an id the
 sender puts in the message text.
 
+### `--no-answer`
+
+`t3 thread send --no-answer …` never answers a question. If the thread waits on one or more
+questions, the command sends nothing, answers nothing, prints nothing on stdout, writes
+`Not sent: thread <id> is waiting for an answer to a question, and --no-answer is set.` to stderr
+and exits `4`, with or without `--environment`, `--wait` and `--json`. Otherwise it sends as usual.
+If the list of questions cannot be read (the peer is offline, or its server lacks
+`t3_pending_request`), it sends nothing and exits `1`. `czujka-botow` should always pass the flag
+and keep the message for a later try on `4`.
+
+The check is upstream's own: `send` lists the pending questions to decide whether the message is an
+answer, and the flag refuses at that point. The list and the send are two calls, so a question asked
+between them is not seen. The message is then **queued** behind that question as an ordinary
+message, never given as its answer: only `t3_pending_request` with `respond` answers, the flag
+never reaches that call, and `t3_thread_send` with `mode: "queue"` leaves questions open. The list is
+the last call before the send, so the gap is one request to the server (over the link with
+`--environment`). Closing it fully would need a server change, and the servers run upstream's build.
+
+Permission approvals are not questions: as upstream, a message to a thread that waits on an approval
+is queued and does not approve it.
+
+### Files
+
 Upstream files touched (each change marked `// Fork:`):
 
-- `apps/server/src/cli/thread.ts`: the `--environment` flag, `decodeEnvironmentId`,
+- `apps/server/src/cli/thread.ts`: `noAnswerFlag`, `ThreadAwaitsAnswerError` (exit code 4) with its
+  entry in `ThreadCliError`, and the `noAnswer` argument of `answerPendingQuestion`; and for
+  `--environment` the flag, `decodeEnvironmentId`,
   `refuseOwnEnvironment`, `inLinkedEnvironment` (wraps the tool client), `waitAfterDelivery` (around
   both waits: after a send and after an answer) and `ThreadWaitInterruptedError` (exit code 3) with
-  its entry in `ThreadCliError`; about 140 lines.
+  its entry in `ThreadCliError`; about 170 lines.
 - `apps/server/src/cli/thread.test.ts`: tests at the end of the file.
 
 **Merging upstream:** if upstream adds its own `--environment` to `thread send`, drop this patch and
 check the flag name `czujka-botow` uses (`src/wake.ts` there). If upstream renames `withThreadTools`
-or the `ThreadTools` shape, re-apply the wrapper at the start of the send handler.
+or the `ThreadTools` shape, re-apply the wrapper at the start of the send handler. If upstream moves
+the answering into the server's `t3_thread_send`, the `--no-answer` check in the CLI no longer
+covers it: move the refusal there before merging.
 
 **Install.** The runtime binary (`~/.t3/runtime/versions/<v>/t3`, called by `~/.local/bin/t3`) comes
 from the upstream release and the weekly update replaces it, so install the fork's CLI beside it
@@ -412,7 +440,7 @@ Then reload the T3 Code tab. If the old client still loads, restart the service.
 To roll back, move `client.upstream` back into place.
 
 Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.16 build.
-The CLI patch is installed separately (see `t3 thread send --environment`).
+The CLI patch is installed separately (see `t3 thread send --environment` and `--no-answer`).
 An upstream update installs a fresh `versions/<new>/client`, which drops the patch. Rebase this
 branch onto the new tag, rebuild, and copy again.
 

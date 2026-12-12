@@ -33,6 +33,7 @@ import {
   launchModelSelection,
   readLatestMessages,
   resolveProject,
+  ThreadAwaitsAnswerError,
   threadCommand,
   type ThreadTools,
   ThreadWaitInterruptedError,
@@ -1051,12 +1052,13 @@ it.effect("send rejects a blank --environment before reaching the server", () =>
   }).pipe(Effect.scoped, Effect.provide(sendLayer)),
 );
 
-it.effect("send --help lists --environment", () =>
+it.effect("send --help lists --environment and --no-answer", () =>
   Effect.gen(function* () {
     yield* Command.runWith(threadCommand, { version: "0.0.0" })(["send", "--help"]);
 
     const help = (yield* TestConsole.logLines).join("\n");
     assert.include(help, "--environment");
+    assert.include(help, "--no-answer");
   }).pipe(Effect.provide(sendLayer)),
 );
 
@@ -1259,6 +1261,118 @@ it.effect("send --environment --wait exits 3 once the wait after an answer break
       requestId: "request-1",
       delivery: "answered",
     });
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+const awaitsAnswer = Schema.is(ThreadAwaitsAnswerError);
+
+const waitingThreads = [
+  { pending: "one pending question", answer: questionAnswers },
+  {
+    pending: "one request with several questions",
+    answer: (tool: string, args: unknown) =>
+      (args as { readonly action?: string }).action === "read"
+        ? structured({ requestId: "request-1", questions: [{ id: "color" }, { id: "size" }] })
+        : questionAnswers(tool, args),
+  },
+  {
+    pending: "several pending requests",
+    answer: (tool: string, args: unknown) =>
+      (args as { readonly action?: string }).action === "list"
+        ? structured({ requestIds: ["request-1", "request-2"] })
+        : questionAnswers(tool, args),
+  },
+];
+
+it.effect.each(
+  waitingThreads.flatMap((thread) => [
+    { ...thread, where: "here", flags: [], target: {} },
+    {
+      ...thread,
+      where: "in a linked environment",
+      flags: ["--environment", linkedEnvironment],
+      target: { environmentId: linkedEnvironment },
+    },
+  ]),
+)("send --no-answer sends and answers nothing for $pending $where", ({ answer, flags, target }) =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst(answer);
+
+    const error = yield* send(...flags, "--no-answer", threadId, "wake up", "--json").pipe(
+      Effect.flip,
+    );
+
+    if (!awaitsAnswer(error)) {
+      return assert.fail(`Expected ThreadAwaitsAnswerError, got ${String(error)}`);
+    }
+    assert.strictEqual(error[Runtime.errorExitCode], 4);
+    assert.strictEqual(
+      error.message,
+      `Not sent: thread ${threadId} is waiting for an answer to a question, and --no-answer is set.`,
+    );
+    // Only the list was asked for: no "respond" and no t3_thread_send.
+    assert.deepStrictEqual(
+      calls.filter((entry) => entry.tool !== "t3_environment_read"),
+      [{ tool: "t3_pending_request", args: { action: "list", threadId, ...target } }],
+    );
+    assert.deepStrictEqual(yield* TestConsole.logLines, []);
+    assert.deepStrictEqual(yield* TestConsole.errorLines, [error.message]);
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --no-answer --wait refuses a waiting thread with exit code 4, not 2", () =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst(questionAnswers);
+
+    const error = yield* send("--no-answer", threadId, "wake up", "--wait").pipe(Effect.flip);
+
+    assert.isTrue(awaitsAnswer(error));
+    assert.deepStrictEqual(
+      calls.map((entry) => entry.tool),
+      ["t3_thread_wait", "t3_pending_request"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --no-answer sends as usual when no question is pending", () =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst(sendOnly);
+
+    yield* send("--no-answer", threadId, "wake up");
+    const local = calls.splice(0);
+    yield* send("--environment", linkedEnvironment, "--no-answer", threadId, "wake up", "--json");
+
+    // The check is the last call before the send, which keeps the gap between them small.
+    assert.deepStrictEqual(local, [
+      { tool: "t3_pending_request", args: { action: "list", threadId } },
+      { tool: "t3_thread_send", args: { threadId, message: "wake up", mode: "queue" } },
+    ]);
+    assert.deepStrictEqual(calls.slice(-2), [
+      {
+        tool: "t3_pending_request",
+        args: { action: "list", threadId, environmentId: linkedEnvironment },
+      },
+      {
+        tool: "t3_thread_send",
+        args: { threadId, message: "wake up", mode: "queue", environmentId: linkedEnvironment },
+      },
+    ]);
+    const lines = yield* TestConsole.logLines;
+    assert.strictEqual(lines.at(-2), "Queued.");
+    assert.deepStrictEqual(JSON.parse(String(lines.at(-1))), sent);
+  }).pipe(Effect.scoped, Effect.provide(sendLayer)),
+);
+
+it.effect("send --no-answer sends nothing when the pending questions cannot be read", () =>
+  Effect.gen(function* () {
+    const { send, calls } = yield* sendAgainst((tool) =>
+      tool === "t3_pending_request" ? toolFailure("The server is busy.") : sendOnly(tool),
+    );
+
+    const error = yield* send("--no-answer", threadId, "wake up").pipe(Effect.flip);
+
+    assert.strictEqual(error._tag, "ThreadToolFailedError");
+    assert.isFalse(calls.some((entry) => entry.tool === "t3_thread_send"));
   }).pipe(Effect.scoped, Effect.provide(sendLayer)),
 );
 
