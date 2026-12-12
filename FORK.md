@@ -142,6 +142,12 @@ The Android app's files are listed in [its own section](#android-app).
 `knip.jsonc` ignores `apps/mobile-nitro/scripts/ios-release-identity.ts`: only upstream's
 `mobile-nitro-cd.yml` runs it, and merges into the fork drop that workflow.
 
+`pnpm-workspace.yaml` allows `@astrojs/markdown-satteri` 0.4 beside `@astrojs/mdx`.
+`check:changed` resolves dependencies afresh whenever a manifest differs from the tag, which the
+fork's always do, so a package published after upstream's release can fail its "unused patches" step
+in code the fork never touches. On v0.1.16 `apps/docs` did, on the plain tag too. Drop the line when
+a fresh resolution passes without it.
+
 **Translations.** The fork's UI strings are in upstream's catalogs
 (`apps/{web,mobile}/src/i18n/translations/*.json`), because `check:changed` fails on a missing key.
 Their values are English in every language. They sit in one block at the top of each file, and
