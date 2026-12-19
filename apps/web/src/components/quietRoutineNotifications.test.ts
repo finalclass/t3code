@@ -266,4 +266,45 @@ describe("createDeferredRoutineCompletions", () => {
     });
     expect(heldSince.get(runA)).toBe(100);
   });
+
+  it("notifies a deferred native-quiet completion only when the projection proves it visible", () => {
+    const confirmed = deferredHarness();
+    confirmed.deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-image",
+      notifiable: true,
+      nativeQuiet: true,
+      now: 0,
+    });
+    confirmed.deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 10,
+    });
+    confirmed.tell(runA, { kind: "visible", runId: runA, overridesNativeQuiet: true });
+    expect(confirmed.notify.mock.calls).toEqual([["thread", "a-image"]]);
+
+    const timedOut = deferredHarness();
+    timedOut.deferred.track("thread", {
+      runId: runA,
+      held: true,
+      state: "a-timeout",
+      notifiable: true,
+      nativeQuiet: true,
+      now: 0,
+    });
+    timedOut.deferred.track("thread", {
+      runId: runB,
+      held: false,
+      state: "b-running",
+      notifiable: true,
+      now: 10,
+    });
+    timedOut.tell(runA, { kind: "visible", runId: runA });
+    expect(timedOut.notify).not.toHaveBeenCalled();
+    expect(timedOut.stopped).toEqual([runA]);
+  });
 });

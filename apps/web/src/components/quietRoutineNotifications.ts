@@ -24,6 +24,8 @@ interface HeldCompletion<State> {
   state: State;
   /** False for a completion first seen held, or while the thread was silenced: it never notifies. */
   readonly notifiable: boolean;
+  /** True when the server marked the run `latestRunQuiet`; only a confirmed-visible end overrides it. */
+  readonly nativeQuiet: boolean;
   watch: { readonly read: () => QuietRoutineView; readonly stop: () => void } | null;
 }
 
@@ -55,7 +57,13 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
     const view = completion.watch?.read();
     if (view === undefined || view.runId !== completion.runId) return;
     if (view.kind === "visible") {
-      if (completion.notifiable && !options.notify(key, completion.state)) return;
+      if (
+        completion.notifiable &&
+        !(completion.nativeQuiet && view.overridesNativeQuiet !== true) &&
+        !options.notify(key, completion.state)
+      ) {
+        return;
+      }
       forget(key, completion.runId);
     } else if (view.kind === "quiet" && view.settled) {
       forget(key, completion.runId);
@@ -70,6 +78,7 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
         readonly held: boolean;
         readonly state: State;
         readonly notifiable: boolean;
+        readonly nativeQuiet?: boolean;
         readonly now: number;
       },
     ): void {
@@ -86,6 +95,7 @@ export function createDeferredRoutineCompletions<Key, State>(options: {
             heldSince: latest.now,
             state: latest.state,
             notifiable: latest.notifiable,
+            nativeQuiet: latest.nativeQuiet === true,
             watch: null,
           });
         } else {

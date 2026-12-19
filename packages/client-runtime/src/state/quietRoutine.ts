@@ -35,12 +35,16 @@ interface PromptMessage {
   readonly scheduledTaskId?: unknown;
 }
 
+function isScheduledPrompt(message: PromptMessage): boolean {
+  if (message.role !== "user") return false;
+  return (
+    message.scheduledTaskId !== undefined || message.id.startsWith(SCHEDULED_TASK_MESSAGE_PREFIX)
+  );
+}
+
 /** A routine's prompt that asks to be quiet: sent by a scheduled task and carrying the tag. */
 export function isQuietRoutinePrompt(message: PromptMessage): boolean {
-  if (message.role !== "user") return false;
-  const fromSchedule =
-    message.scheduledTaskId !== undefined || message.id.startsWith(SCHEDULED_TASK_MESSAGE_PREFIX);
-  return fromSchedule && message.text.includes(QUIET_ROUTINE_TAG);
+  return isScheduledPrompt(message) && message.text.includes(QUIET_ROUTINE_TAG);
 }
 
 /**
@@ -377,7 +381,26 @@ function entryVerdict(
   return state === "done" ? "quiet" : state;
 }
 
-function classifyRun(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunVerdict {
+type DetailedRunVerdict = QuietRoutineRunVerdict | "quiet-native";
+
+function hasNonEmptyRunMessage(
+  index: RunIndex,
+  run: OrchestrationV2Run,
+): "none" | "pending" | "visible" {
+  let pending = false;
+  for (const message of index.projection.messages) {
+    if (message.runId !== run.id || message.id === run.userMessageId) continue;
+    if ((message.attachments?.length ?? 0) > 0) return "visible";
+    if (message.streaming) {
+      pending = true;
+      continue;
+    }
+    if (message.text.trim() !== "") return "visible";
+  }
+  return pending ? "pending" : "none";
+}
+
+function classifyRunDetail(index: RunIndex, run: OrchestrationV2Run): DetailedRunVerdict {
   const items = index.items.get(run.id) ?? [];
   const prompt = items.find(
     (item) => item.type === "user_message" && item.messageId === run.userMessageId,
@@ -386,13 +409,16 @@ function classifyRun(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunV
   if (prompt === undefined || prompt.type !== "user_message") return "unknown";
   const promptText = entryText(index, prompt);
   if (promptText === null) return "unknown";
-  const quiet = isQuietRoutinePrompt({
+  const promptMessage = index.messages.get(prompt.messageId);
+  const scheduled = isScheduledPrompt({
     id: prompt.messageId,
     role: "user",
     text: promptText,
-    scheduledTaskId: prompt.scheduledTaskId,
+    scheduledTaskId: prompt.scheduledTaskId ?? promptMessage?.scheduledTaskId,
   });
-  if (!quiet) return "visible";
+  if (!scheduled) return "visible";
+  const tagged = promptText.includes(QUIET_ROUTINE_TAG);
+  if (run.output !== undefined) return "visible";
   const roots = new Set(index.roots.get(run.id));
   if (run.rootNodeId !== null) roots.add(run.rootNodeId);
   if (hasAttachments(index, prompt)) return "visible";
@@ -407,11 +433,30 @@ function classifyRun(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunV
     else if (verdict === "pending") pending = true;
     else if (verdict === "unsettled") unsettled = true;
   }
-  if (ACTIVE_RUN_STATUSES.has(run.status)) return "quiet-active";
+  if (ACTIVE_RUN_STATUSES.has(run.status)) return tagged ? "quiet-active" : "visible";
   // A subagent or other work still going after the run ended is not an empty run.
   if (run.status !== "completed" || unsettled) return "visible";
   if (pending) return "unknown";
-  return markers > 0 ? "quiet-empty" : "visible";
+  if (tagged && markers > 0) return "quiet-empty";
+  if (markers > 0) return "visible";
+  // Matches the server's native quiet check only when no run message carries text or attachments.
+  const messageState = hasNonEmptyRunMessage(index, run);
+  if (messageState === "visible") return "visible";
+  if (messageState === "pending") return "unknown";
+  return "quiet-native";
+}
+
+function classifyRun(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunVerdict {
+  const verdict = classifyRunDetail(index, run);
+  return verdict === "quiet-native" ? "visible" : verdict;
+}
+
+function classifyQuietRoutineRunDetail(
+  projection: RunProjection,
+  runId: RunId,
+): DetailedRunVerdict {
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  return run === undefined ? "unknown" : classifyRunDetail(indexRuns(projection), run);
 }
 
 /**
@@ -539,9 +584,11 @@ export function previousVisibleRun(projection: RunProjection, runId: RunId): Pre
   let expected = run.ordinal - 1;
   for (const candidate of earlier) {
     if (candidate.ordinal !== expected) return { kind: "truncated" };
-    const verdict = classifyRun(index, candidate);
+    const verdict = classifyRunDetail(index, candidate);
     if (verdict === "unknown") return { kind: "truncated" };
-    if (verdict !== "quiet-empty") return { kind: "found", run: runSummary(candidate) };
+    if (verdict !== "quiet-empty" && verdict !== "quiet-native") {
+      return { kind: "found", run: runSummary(candidate) };
+    }
     expected -= 1;
   }
   return expected <= 0 ? { kind: "none" } : { kind: "truncated" };
@@ -561,13 +608,17 @@ type NeedShell = Pick<
   | "pendingSubagentRequest"
   | "pendingGuestMessageCount"
   | "latestUserMessageAt"
->;
+> & {
+  readonly source?: { readonly latestRunQuiet?: boolean | undefined } | undefined;
+};
 
 export type QuietRoutineNeed =
   | {
       readonly kind: "visible";
       readonly runId: RunId | null;
       readonly run: ThreadRunSummary | null;
+      /** True when the server marked the shell's latest run quiet (`latestRunQuiet`). */
+      readonly nativeQuiet?: boolean;
     }
   | {
       readonly kind: "resolve";
@@ -577,14 +628,17 @@ export type QuietRoutineNeed =
       readonly run: ThreadRunSummary | null;
       /** The shell's latest user message; a later one during the run is a steer. */
       readonly userMessageAt: string | null;
+      /** True when the server marked the shell's latest run quiet (`latestRunQuiet`). */
+      readonly nativeQuiet?: boolean;
       /** When reading gives up, if it started before this need, as for a completion held earlier. */
       readonly deadline?: number;
     };
 
-const visibleNeed = (shell: Pick<NeedShell, "latestRun"> | null): QuietRoutineNeed => ({
+const visibleNeed = (shell: Pick<NeedShell, "latestRun" | "source"> | null): QuietRoutineNeed => ({
   kind: "visible",
   runId: shell?.latestRun?.runId ?? null,
   run: shell?.latestRun ?? null,
+  ...(shell?.source?.latestRunQuiet === true ? { nativeQuiet: true as const } : {}),
 });
 
 function parseMs(value: string | null | undefined): number | null {
@@ -610,8 +664,9 @@ export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
   ) {
     return visibleNeed(shell);
   }
-  // A run with no prompt at all is no routine's.
-  if (parseMs(shell.latestUserMessageAt) === null) return visibleNeed(shell);
+  const nativeQuiet = shell.source?.latestRunQuiet === true;
+  // A run with no prompt at all is no routine's, unless the server already marked it quiet.
+  if (!nativeQuiet && parseMs(shell.latestUserMessageAt) === null) return visibleNeed(shell);
   const run = shell.latestRun;
   if (ACTIVE_RUN_STATUSES.has(run.status)) {
     return {
@@ -634,6 +689,7 @@ export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
     phase: "end",
     run,
     userMessageAt: shell.latestUserMessageAt ?? null,
+    ...(nativeQuiet ? { nativeQuiet: true as const } : {}),
   };
 }
 
@@ -643,7 +699,12 @@ export function quietRoutineNeed(shell: NeedShell | null): QuietRoutineNeed {
  * without it (history cut off, nothing remembered) only the notification stays silent.
  */
 export type QuietRoutineView =
-  | { readonly kind: "visible"; readonly runId: RunId | null }
+  | {
+      readonly kind: "visible";
+      readonly runId: RunId | null;
+      /** True when the run's end was read and proved visible, overriding server `latestRunQuiet`. */
+      readonly overridesNativeQuiet?: boolean;
+    }
   | { readonly kind: "pending"; readonly runId: RunId }
   | {
       readonly kind: "quiet";
@@ -659,6 +720,7 @@ export interface QuietRoutineMemo {
   readonly runId: RunId | null;
   readonly start: "visible" | "quiet" | null;
   readonly end: "visible" | "quiet" | null;
+  readonly endConfirmedVisible?: boolean;
   /** What the run hides behind once told quiet; null while that is not known. */
   readonly previous: { readonly run: ThreadRunSummary | null } | null;
   /**
@@ -701,17 +763,39 @@ export interface QuietRoutineStep {
   readonly deadline: number | null;
 }
 
-function viewOf(memo: QuietRoutineMemo, runId: RunId, phase: "start" | "end"): QuietRoutineView {
-  if (memo.start === "visible" || memo.end === "visible") return { kind: "visible", runId };
-  const settled = phase === "start" ? memo.start === "quiet" : memo.end === "quiet";
-  if (memo.start !== "quiet" && memo.end !== "quiet") return { kind: "pending", runId };
-  return {
-    kind: "quiet",
-    runId,
-    settled,
-    previousKnown: memo.previous !== null,
-    previousVisibleRun: memo.previous?.run ?? null,
-  };
+function viewOf(
+  memo: QuietRoutineMemo,
+  runId: RunId,
+  phase: "start" | "end",
+  nativeQuiet: boolean,
+): QuietRoutineView {
+  if (memo.end === "visible") {
+    return memo.endConfirmedVisible === true
+      ? { kind: "visible", runId, overridesNativeQuiet: true }
+      : { kind: "visible", runId };
+  }
+  if (memo.end === "quiet") {
+    return {
+      kind: "quiet",
+      runId,
+      settled: true,
+      previousKnown: memo.previous !== null,
+      previousVisibleRun: memo.previous?.run ?? null,
+    };
+  }
+  if (memo.start === "visible" && !(phase === "end" && nativeQuiet)) {
+    return { kind: "visible", runId };
+  }
+  if (memo.start === "quiet") {
+    return {
+      kind: "quiet",
+      runId,
+      settled: phase === "start",
+      previousKnown: memo.previous !== null,
+      previousVisibleRun: memo.previous?.run ?? null,
+    };
+  }
+  return { kind: "pending", runId };
 }
 
 /**
@@ -720,9 +804,11 @@ function viewOf(memo: QuietRoutineMemo, runId: RunId, phase: "start" | "end"): Q
  */
 function remember(step: QuietRoutineStep, need: QuietRoutineNeed): QuietRoutineStep {
   const { memo, view } = step;
+  const unconfirmedNativeQuiet =
+    need.nativeQuiet === true && view.kind === "visible" && view.overridesNativeQuiet !== true;
   let lastVisibleRun = memo.lastVisibleRun;
   if (view.kind === "visible" && need.run !== null && need.runId === view.runId) {
-    lastVisibleRun = need.run;
+    lastVisibleRun = unconfirmedNativeQuiet ? null : need.run;
   } else if (view.kind === "quiet") {
     lastVisibleRun = view.previousKnown ? view.previousVisibleRun : null;
   } else if (need.run !== null && lastVisibleRun?.runId === need.run.runId) {
@@ -732,7 +818,7 @@ function remember(step: QuietRoutineStep, need: QuietRoutineNeed): QuietRoutineS
     need.run !== null &&
     need.runId === need.run.runId &&
     (view.kind === "visible"
-      ? !ACTIVE_RUN_STATUSES.has(need.run.status)
+      ? !ACTIVE_RUN_STATUSES.has(need.run.status) && !unconfirmedNativeQuiet
       : view.kind === "quiet" && need.kind === "resolve" && need.phase === "end" && view.settled);
   const lastEndedRunId = endTold ? need.run.runId : memo.lastEndedRunId;
   return lastVisibleRun === memo.lastVisibleRun && lastEndedRunId === memo.lastEndedRunId
@@ -784,19 +870,26 @@ function tell(input: {
         };
   const told = (verdict: "visible" | "quiet") =>
     need.phase === "start" ? { start: verdict } : { end: verdict };
+  const nativeQuiet = need.nativeQuiet === true;
   // A user message after the run was requested steered it: it shows at once, with no read, even
   // before the projection holds it. A routine's own prompt is stamped with the run's requestedAt.
   if (wroteAfterRequest(need.userMessageAt, need.run)) {
-    memo = { ...memo, start: "visible", reading: null };
+    memo = {
+      ...memo,
+      start: "visible",
+      ...(need.phase === "end" ? { end: "visible" as const, endConfirmedVisible: true } : {}),
+      reading: null,
+    };
   }
+  // A server-marked native quiet run still needs its end read, even if it was visible while running.
   const settledFor = (value: QuietRoutineMemo) =>
-    value.start === "visible" ||
-    value.end === "visible" ||
-    (need.phase === "start" ? value.start !== null : value.end !== null);
+    value.end !== null ||
+    (need.phase === "end" && nativeQuiet ? false : value.start === "visible") ||
+    (need.phase === "start" && value.start !== null);
   if (settledFor(memo)) {
     return {
       memo: { ...memo, reading: null },
-      view: viewOf(memo, need.runId, need.phase),
+      view: viewOf(memo, need.runId, need.phase, nativeQuiet),
       read: false,
       deadline: null,
     };
@@ -805,27 +898,35 @@ function tell(input: {
   const reading =
     memo.reading?.key === key ? memo.reading : { key, deadline: need.deadline ?? now + timeoutMs };
   memo = { ...memo, reading };
-  const giveUp = (): QuietRoutineStep => {
-    const next = { ...memo, ...told("visible"), reading: null };
+  const giveUp = (confirmedVisible: boolean): QuietRoutineStep => {
+    const next: QuietRoutineMemo = {
+      ...memo,
+      ...told("visible"),
+      ...(need.phase === "end" ? { endConfirmedVisible: confirmedVisible } : {}),
+      reading: null,
+    };
     return {
       memo: next,
-      view: { kind: "visible", runId: need.runId },
+      view:
+        need.phase === "end" && confirmedVisible
+          ? { kind: "visible", runId: need.runId, overridesNativeQuiet: true }
+          : { kind: "visible", runId: need.runId },
       read: false,
       deadline: null,
     };
   };
-  if (now >= reading.deadline) return giveUp();
+  if (now >= reading.deadline) return giveUp(false);
   const waiting: QuietRoutineStep = {
     memo,
-    view: viewOf(memo, need.runId, need.phase),
+    view: viewOf(memo, need.runId, need.phase, nativeQuiet),
     read: true,
     deadline: reading.deadline,
   };
   if (snapshot === null || snapshot.kind === "loading") return waiting;
-  if (snapshot.kind === "failed") return giveUp();
-  const verdict = classifyQuietRoutineRun(snapshot.projection, need.runId);
+  if (snapshot.kind === "failed") return giveUp(false);
+  const verdict = classifyQuietRoutineRunDetail(snapshot.projection, need.runId);
   if (verdict === "unknown") return waiting;
-  if (verdict === "visible") return giveUp();
+  if (verdict === "visible") return giveUp(true);
   // The shell says the run ended, but the projection has not caught up yet.
   if (need.phase === "end" && verdict === "quiet-active") return waiting;
   const found = previousVisibleRun(snapshot.projection, need.runId);
@@ -842,12 +943,17 @@ function tell(input: {
           : null;
   const next: QuietRoutineMemo = {
     ...memo,
-    start: "quiet",
-    ...(need.phase === "end" ? { end: "quiet" as const } : {}),
+    ...(verdict === "quiet-native" ? {} : { start: "quiet" as const }),
+    ...(need.phase === "end" || verdict === "quiet-native" ? { end: "quiet" as const } : {}),
     previous,
     reading: null,
   };
-  return { memo: next, view: viewOf(next, need.runId, need.phase), read: false, deadline: null };
+  return {
+    memo: next,
+    view: viewOf(next, need.runId, need.phase, nativeQuiet),
+    read: false,
+    deadline: null,
+  };
 }
 
 /** The shell's latest user message came after the run was requested. */
@@ -890,11 +996,11 @@ export function hideQuietRoutineRun<T extends ShellForHiding>(
       : {}),
     latestRun: previous,
     runtime:
-      shell.runtime === null
+      shell.runtime === null || previous === null
         ? null
         : {
             ...shell.runtime,
-            status: previous?.status ?? "idle",
+            status: previous.status,
             activeRunId: null,
             activityStartedAt: null,
           },
@@ -909,7 +1015,20 @@ export function quietRoutineShell<T extends ShellForHiding>(
   shell: T,
   view: QuietRoutineView,
 ): T | null {
-  if (view.kind === "visible") return shell;
+  if (view.kind === "visible") {
+    if (
+      view.overridesNativeQuiet === true &&
+      view.runId !== null &&
+      shell.latestRun?.runId === view.runId &&
+      shell.source?.latestRunQuiet === true
+    ) {
+      return {
+        ...shell,
+        source: { ...shell.source, latestRunQuiet: false },
+      };
+    }
+    return shell;
+  }
   if (view.kind === "pending") return null;
   if (!view.previousKnown) return shell;
   return hideQuietRoutineRun(shell, view.previousVisibleRun);
@@ -1045,6 +1164,9 @@ function sameIds(left: ReadonlySet<RunId>, right: ReadonlySet<RunId>): boolean {
 
 function sameView(left: QuietRoutineView, right: QuietRoutineView): boolean {
   if (left.kind !== right.kind || left.runId !== right.runId) return false;
+  if (left.kind === "visible" && right.kind === "visible") {
+    return left.overridesNativeQuiet === right.overridesNativeQuiet;
+  }
   if (left.kind !== "quiet" || right.kind !== "quiet") return true;
   return (
     left.settled === right.settled &&
@@ -1063,9 +1185,12 @@ export function quietRoutineNotification(
   need: QuietRoutineNeed,
   view: QuietRoutineView,
 ): "show" | "hold" | "silence" {
-  if (need.kind === "visible" || need.phase === "start") return "show";
+  if (need.kind === "visible") return need.nativeQuiet === true ? "silence" : "show";
+  if (need.phase === "start") return "show";
   if (view.runId !== need.runId) return "hold";
-  if (view.kind === "visible") return "show";
+  if (view.kind === "visible") {
+    return need.nativeQuiet === true && view.overridesNativeQuiet !== true ? "silence" : "show";
+  }
   if (view.kind === "pending" || !view.settled) return "hold";
   return "silence";
 }

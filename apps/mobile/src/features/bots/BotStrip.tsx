@@ -1,7 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { Bot } from "@t3tools/client-runtime/state/bots";
 import { quietRoutineShell } from "@t3tools/client-runtime/state/quiet-routine";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useAtomValue } from "@effect/atom-react";
 import { type NavigationProp, useNavigation } from "@react-navigation/native";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -14,19 +13,19 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useQuietThreadShell } from "../../state/entities";
 import { quietRoutine } from "../../state/threads";
 import { useEnvironments } from "../../state/environments";
-import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "../threads/threadList";
 import { AddBotButton } from "./AddBotSheet";
 import { BotIcon } from "./BotIcon";
+import { resolveBotDot, type BotDotKind } from "./botStripDot";
 import { choseOtherPage, shownPage } from "./botTapChoice";
 import { confirmFinishBot, lookUpBotThread, startBot } from "./createBot";
 import { useBots } from "./useBots";
 
-const DOT_CLASS_NAME = {
+const DOT_CLASS_NAME: Record<BotDotKind, string> = {
   attention: "bg-warning-foreground",
   failed: "bg-danger-foreground",
   unread: "bg-adaptive-emerald-700-300",
   working: "bg-adaptive-sky-600-400",
-} as const;
+};
 
 const DOT_LABEL = {
   attention: msg({ context: "bot status, read after its name" })`needs you`,
@@ -34,29 +33,6 @@ const DOT_LABEL = {
   unread: msg({ context: "bot status, read after its name" })`done`,
   working: msg({ context: "bot status, read after its name" })`working`,
 } as const;
-
-function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_NAME | null {
-  switch (resolveThreadListRowStatus(thread)) {
-    case "approval":
-    case "input":
-    case "action":
-    case "request":
-    case "limited":
-      return "attention";
-    case "failed":
-      return "failed";
-    case "preparing":
-    case "working":
-      return "working";
-    case "ready":
-      return threadHasUnseenCompletion(thread) ? "unread" : null;
-    case "waiting":
-    case "connecting":
-    case "reconnecting":
-    case "offline":
-      return null;
-  }
-}
 
 /**
  * Bots as one row of icons above the thread list, ending in "+" to add one. Without a paired

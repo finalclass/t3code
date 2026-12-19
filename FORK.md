@@ -233,6 +233,15 @@ is unchanged, so the Android push the server sends still arrives.
   nothing remembered, the view says `previousKnown: false` and the shell shows as it is, so a
   cut-off history never clears a dot. Only the notification stays silent. A run whose prompt or answer is paged out is told
   `unknown` and read as a cut-off history: it never becomes `lastVisibleRun`.
+- **Native quiet runs (`latestRunQuiet`):** upstream's server marks any completed scheduled run
+  without text, attachments, `run.output`, `sentMessage` or `htmlRender` as `latestRunQuiet`. For a
+  bot thread, the clients still read such a run's end: a run carrying fork-visible output (such as
+  an inline `dynamic_tool.viewedImagePath`) overrides `latestRunQuiet` on both the strip dot and
+  web notifications, while a truly empty native routine stays quiet, hides behind
+  `previousVisibleRun` (preserving earlier unread results and failures), and is skipped by
+  `previousVisibleRun` when a later quiet routine starts. On a read failure or timeout,
+  `latestRunQuiet` is respected and the run is not remembered as `lastVisibleRun`. Native empty runs
+  do not fold into the open thread's `[[nic-nowego]]` rows.
 - `ThreadNotificationCoordinator` holds a bot's completion until it is told and passes an empty
   quiet run to the gate as `quiet`, so it neither toasts nor plays a sound. A held completion still
   reports its time (`routineCompletion`), so a thread first seen with a held completion records it

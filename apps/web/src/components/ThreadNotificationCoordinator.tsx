@@ -426,7 +426,9 @@ export function startThreadNotifications(
         archived: state.thread.archivedAt !== null,
         quiet:
           state.raw.latestRunStopRequested === true ||
-          state.raw.latestRunQuiet === true ||
+          // Fork: bot threads reconcile server `latestRunQuiet` inside `quietRoutine` so real
+          // fork-visible outputs (e.g. inline viewed images) still notify while empty runs stay quiet.
+          (state.routineView === null && state.raw.latestRunQuiet === true) ||
           state.routine === "silence" ||
           !inProjectScope(environmentId, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
@@ -438,6 +440,7 @@ export function startThreadNotifications(
         held: state.routine === "hold" && state.completedAt !== null,
         state,
         notifiable: prior !== undefined && !options.archived && !options.quiet && !options.snoozed,
+        nativeQuiet: state.raw.latestRunQuiet === true,
         now,
       });
     }
