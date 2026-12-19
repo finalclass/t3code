@@ -1710,6 +1710,226 @@ describe("reconciling server latestRunQuiet with fork results", () => {
     });
     expect(hasUnseenCompletion(quietRoutineShell(forkStartShell, started3.view)!)).toBe(false);
   });
+
+  it("waits when shell reports completed latestRunQuiet=true while untagged details are still running or mismatched", () => {
+    const run2 = RunId.make("run-2");
+    const visitedAt = iso(4);
+    const runningShell = botShell({
+      latestRun: { ...latestRun("running"), runId: run2 },
+      lastVisitedAt: visitedAt,
+      latestRunQuiet: false,
+    });
+    const completedShell = botShell({
+      latestRun: { ...latestRun("completed", iso(5)), runId: run2 },
+      lastVisitedAt: visitedAt,
+      latestRunQuiet: true,
+    });
+    const runningProjection = projection({
+      runs: [run(1, "completed"), run(2, "running")],
+      messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+    });
+    const mismatchedFailedProjection = projection({
+      runs: [run(1, "completed"), run(2, "failed")],
+      messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+    });
+    const emptyCompletedProjection = projection({
+      runs: [run(1, "completed"), run(2, "completed")],
+      messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+    });
+    const imageCompletedProjection = projection({
+      runs: [run(1, "completed"), run(2, "completed")],
+      messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+      items: [
+        item("img-2", run2, {
+          type: "dynamic_tool",
+          toolName: "view_image",
+          input: {},
+          viewedImagePath: "/tmp/chart.png",
+        }),
+      ],
+    });
+
+    // Observe untagged run-2 while running -> visible working state.
+    const started = stepQuietRoutine({
+      memo: null,
+      need: quietRoutineNeed(runningShell),
+      snapshot: { kind: "ready", projection: runningProjection },
+      now: 0,
+    });
+    expect(started.view).toEqual({ kind: "visible", runId: run2 });
+
+    // Shell updates to completed + latestRunQuiet=true one observation before details catch up.
+    const lagging = stepQuietRoutine({
+      memo: started.memo,
+      need: quietRoutineNeed(completedShell),
+      snapshot: { kind: "ready", projection: runningProjection },
+      now: 10,
+    });
+    expect(lagging.read).toBe(true);
+    expect(lagging.view).toEqual({ kind: "pending", runId: run2 });
+    expect(quietRoutineShell(completedShell, lagging.view)).toBeNull();
+    expect(quietRoutineNotification(quietRoutineNeed(completedShell), lagging.view)).toBe("hold");
+
+    // A mismatched non-completed details status also waits instead of overriding native quiet.
+    const mismatched = stepQuietRoutine({
+      memo: lagging.memo,
+      need: quietRoutineNeed(completedShell),
+      snapshot: { kind: "ready", projection: mismatchedFailedProjection },
+      now: 20,
+    });
+    expect(mismatched.read).toBe(true);
+    expect(mismatched.view).toEqual({ kind: "pending", runId: run2 });
+
+    // Branch A: details catch up as completed empty -> quiet, no override, no dot, no notification.
+    const settledEmpty = stepQuietRoutine({
+      memo: mismatched.memo,
+      need: quietRoutineNeed(completedShell),
+      snapshot: { kind: "ready", projection: emptyCompletedProjection },
+      now: 30,
+    });
+    expect(settledEmpty.read).toBe(false);
+    expect(settledEmpty.view).toMatchObject({
+      kind: "quiet",
+      runId: run2,
+      settled: true,
+      previousKnown: true,
+      previousVisibleRun: { runId: RunId.make("run-1") },
+    });
+    const shownEmpty = quietRoutineShell(completedShell, settledEmpty.view)!;
+    expect(hasUnseenCompletion(shownEmpty)).toBe(false);
+    expect(resolveProjectFolderDot([shownEmpty])).toBeNull();
+    expect(quietRoutineNotification(quietRoutineNeed(completedShell), settledEmpty.view)).toBe(
+      "silence",
+    );
+
+    // Branch B: details catch up as completed with viewedImagePath -> confirmed override.
+    const settledImage = stepQuietRoutine({
+      memo: lagging.memo,
+      need: quietRoutineNeed(completedShell),
+      snapshot: { kind: "ready", projection: imageCompletedProjection },
+      now: 30,
+    });
+    expect(settledImage.read).toBe(false);
+    expect(settledImage.view).toEqual({
+      kind: "visible",
+      runId: run2,
+      overridesNativeQuiet: true,
+    });
+    const shownImage = quietRoutineShell(completedShell, settledImage.view)!;
+    expect(shownImage.source.latestRunQuiet).toBe(false);
+    expect(hasUnseenCompletion(shownImage)).toBe(true);
+    expect(resolveProjectFolderDot([shownImage])).toBe("unread");
+    expect(quietRoutineNotification(quietRoutineNeed(completedShell), settledImage.view)).toBe(
+      "show",
+    );
+
+    // Branch C: details never catch up -> timeout keeps native quiet without override.
+    const timedOut = stepQuietRoutine({
+      memo: lagging.memo,
+      need: quietRoutineNeed(completedShell),
+      snapshot: { kind: "ready", projection: runningProjection },
+      now: 4_010,
+    });
+    expect(timedOut.read).toBe(false);
+    expect(timedOut.view).toEqual({ kind: "visible", runId: run2 });
+    expect(quietRoutineNotification(quietRoutineNeed(completedShell), timedOut.view)).toBe(
+      "silence",
+    );
+    expect(hasUnseenCompletion(quietRoutineShell(completedShell, timedOut.view)!)).toBe(false);
+  });
+
+  it("keeps deferred runEndViewAtom pending while untagged details are still running, then resolves cleanly", () => {
+    const run2 = RunId.make("run-2");
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(null);
+    const stateAtom = Atom.make<AsyncResult.AsyncResult<EnvironmentThreadState>>(
+      readyState(
+        projection({
+          runs: [run(1, "completed"), run(2, "running")],
+          messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+        }),
+      ),
+    );
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => shellAtom,
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    vi.useFakeTimers({ now: FIXED_NOW });
+    const atom = atoms.runEndViewAtom(ref, run2, FIXED_NOW);
+    const stop = registry.subscribe(atom, () => undefined);
+    expect(registry.get(atom)).toEqual({ kind: "pending", runId: run2 });
+
+    registry.set(
+      stateAtom,
+      readyState(
+        projection({
+          runs: [run(1, "completed"), run(2, "completed")],
+          messages: [userPrompt(1), reply(1, "Gotowe."), nativeScheduledPrompt(2)],
+        }),
+      ),
+    );
+    expect(registry.get(atom)).toMatchObject({
+      kind: "quiet",
+      runId: run2,
+      settled: true,
+    });
+    stop();
+  });
+
+  it("preserves priorVisibleRun on truncated history when an untagged run starts running and ends natively quiet", () => {
+    const earlier = { ...latestRun("completed", iso(3)), runId: RunId.make("run-1") };
+    const run2 = RunId.make("run-2");
+    const shown1 = stepQuietRoutine({
+      memo: null,
+      need: { kind: "visible", runId: earlier.runId, run: earlier },
+      snapshot: null,
+      now: 0,
+    });
+    const runningShell = botShell({
+      latestRun: { ...latestRun("running"), runId: run2 },
+      lastVisitedAt: iso(1),
+    });
+    const started2 = stepQuietRoutine({
+      memo: shown1.memo,
+      need: quietRoutineNeed(runningShell),
+      snapshot: {
+        kind: "ready",
+        projection: projection({
+          runs: [run(1, "completed"), run(2, "running")],
+          messages: [nativeScheduledPrompt(2)],
+        }),
+      },
+      now: 10,
+    });
+    expect(started2.view).toEqual({ kind: "visible", runId: run2 });
+    const nativeDoneShell = botShell({
+      latestRun: { ...latestRun("completed", iso(5)), runId: run2 },
+      lastVisitedAt: iso(1),
+      latestRunQuiet: true,
+    });
+    const ended2 = stepQuietRoutine({
+      memo: started2.memo,
+      need: quietRoutineNeed(nativeDoneShell),
+      snapshot: {
+        kind: "ready",
+        projection: projection({
+          runs: [run(1, "completed"), run(2, "completed")],
+          messages: [nativeScheduledPrompt(2)],
+        }),
+      },
+      now: 20,
+    });
+    expect(ended2.view).toMatchObject({
+      kind: "quiet",
+      runId: run2,
+      settled: true,
+      previousKnown: true,
+      previousVisibleRun: earlier,
+    });
+    expect(resolveProjectFolderDot([quietRoutineShell(nativeDoneShell, ended2.view)!])).toBe(
+      "unread",
+    );
+  });
 });
 
 describe("createQuietRoutineAtoms", () => {

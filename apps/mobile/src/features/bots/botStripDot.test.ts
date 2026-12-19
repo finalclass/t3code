@@ -349,4 +349,174 @@ describe("mobile BotStrip dot with native latestRunQuiet", () => {
     stopFailed();
     stop();
   });
+
+  it("waits when shell reports completed latestRunQuiet=true while untagged details are still running, then resolves empty vs inline image and preserves prior unread/failed dots", () => {
+    const run1 = makeRun(1, "completed");
+    const run2Running = makeRun(2, "running");
+    const run2Done = makeRun(2, "completed");
+    const baseMessages = [
+      makeMessage({ id: "prompt-1", role: "user", text: "Start" }),
+      makeMessage({
+        id: "reply-1",
+        role: "assistant",
+        text: "Ważny wynik.",
+        runId: run1.id,
+        nodeId: NodeId.make("node-1"),
+      }),
+      makeMessage({
+        id: "prompt-2",
+        role: "user",
+        text: "Sprawdź stan bez tagu i nic nie pisz, jeśli brak zmian.",
+        scheduledTaskId: taskId,
+      }),
+    ];
+
+    // 1. Visited run-1 -> untagged run-2 shell completes with latestRunQuiet=true while details
+    // still show run-2 running -> details catch up empty: dot must be null (never stuck unread).
+    const visitedCompletedShell = makeBotShell({
+      runId: run2Done.id,
+      status: "completed",
+      requestedAt: iso(4),
+      completedAt: iso(5),
+      lastVisitedAt: iso(4),
+      latestRunQuiet: true,
+    });
+    const shellAtom = Atom.make<EnvironmentThreadShell | null>(
+      makeBotShell({
+        runId: run2Running.id,
+        status: "running",
+        requestedAt: iso(4),
+        completedAt: null,
+        lastVisitedAt: iso(4),
+        latestRunQuiet: false,
+      }),
+    );
+    const stateAtom = Atom.make(
+      makeReadyState({ runs: [run1, run2Running], messages: baseMessages }),
+    );
+    const atoms = createQuietRoutineAtoms({
+      threadShellAtom: () => shellAtom,
+      threadStateAtom: () => stateAtom,
+    });
+    const registry = AtomRegistry.make();
+    const stop = registry.subscribe(atoms.viewAtom(ref), () => undefined);
+    expect(
+      resolveBotDot(
+        quietRoutineShell(registry.get(shellAtom)!, registry.get(atoms.viewAtom(ref)))!,
+      ),
+    ).toBe("working");
+
+    // Shell completes natively quiet one observation before details catch up: held (null shell).
+    registry.set(shellAtom, visitedCompletedShell);
+    expect(quietRoutineShell(visitedCompletedShell, registry.get(atoms.viewAtom(ref)))).toBeNull();
+
+    // Details catch up as completed empty: dot resolves to null.
+    registry.set(stateAtom, makeReadyState({ runs: [run1, run2Done], messages: baseMessages }));
+    const shownEmpty = quietRoutineShell(visitedCompletedShell, registry.get(atoms.viewAtom(ref)))!;
+    expect(resolveBotDot(shownEmpty)).toBeNull();
+    stop();
+
+    // 2. Same race, but details catch up with inline dynamic_tool.viewedImagePath -> unread dot.
+    const imageShellAtom = Atom.make<EnvironmentThreadShell | null>(visitedCompletedShell);
+    const imageStateAtom = Atom.make(
+      makeReadyState({ runs: [run1, run2Running], messages: baseMessages }),
+    );
+    const imageAtoms = createQuietRoutineAtoms({
+      threadShellAtom: () => imageShellAtom,
+      threadStateAtom: () => imageStateAtom,
+    });
+    const stopImage = registry.subscribe(imageAtoms.viewAtom(ref), () => undefined);
+    expect(
+      quietRoutineShell(visitedCompletedShell, registry.get(imageAtoms.viewAtom(ref))),
+    ).toBeNull();
+    registry.set(
+      imageStateAtom,
+      makeReadyState({
+        runs: [run1, run2Done],
+        messages: baseMessages,
+        extraItems: [
+          {
+            id: "img-r2-2",
+            threadId,
+            runId: run2Done.id,
+            nodeId: NodeId.make("node-2"),
+            type: "dynamic_tool",
+            toolName: "view_image",
+            input: {},
+            viewedImagePath: "/tmp/r2-mobile.png",
+            status: "completed",
+          } as unknown as OrchestrationV2TurnItem,
+        ],
+      }),
+    );
+    const shownImage = quietRoutineShell(
+      visitedCompletedShell,
+      registry.get(imageAtoms.viewAtom(ref)),
+    )!;
+    expect(resolveBotDot(shownImage)).toBe("unread");
+    stopImage();
+
+    // 3. Same race with earlier real unread result (run-1 unseen) -> preserves unread dot.
+    const unreadCompletedShell = makeBotShell({
+      runId: run2Done.id,
+      status: "completed",
+      requestedAt: iso(4),
+      completedAt: iso(5),
+      lastVisitedAt: iso(1),
+      latestRunQuiet: true,
+    });
+    const unreadShellAtom = Atom.make<EnvironmentThreadShell | null>(unreadCompletedShell);
+    const unreadStateAtom = Atom.make(
+      makeReadyState({ runs: [run1, run2Running], messages: baseMessages }),
+    );
+    const unreadAtoms = createQuietRoutineAtoms({
+      threadShellAtom: () => unreadShellAtom,
+      threadStateAtom: () => unreadStateAtom,
+    });
+    const stopUnread = registry.subscribe(unreadAtoms.viewAtom(ref), () => undefined);
+    expect(
+      quietRoutineShell(unreadCompletedShell, registry.get(unreadAtoms.viewAtom(ref))),
+    ).toBeNull();
+    registry.set(
+      unreadStateAtom,
+      makeReadyState({ runs: [run1, run2Done], messages: baseMessages }),
+    );
+    expect(
+      resolveBotDot(
+        quietRoutineShell(unreadCompletedShell, registry.get(unreadAtoms.viewAtom(ref)))!,
+      ),
+    ).toBe("unread");
+    stopUnread();
+
+    // 4. Same race with earlier unread failure (run-1 failed) -> preserves failed dot.
+    const failedRun1 = makeRun(1, "failed");
+    const failedShellAtom = Atom.make<EnvironmentThreadShell | null>(unreadCompletedShell);
+    const failedStateAtom = Atom.make(
+      makeReadyState({
+        runs: [failedRun1, run2Running],
+        messages: [baseMessages[0]!, baseMessages[2]!],
+      }),
+    );
+    const failedAtoms = createQuietRoutineAtoms({
+      threadShellAtom: () => failedShellAtom,
+      threadStateAtom: () => failedStateAtom,
+    });
+    const stopFailedRace = registry.subscribe(failedAtoms.viewAtom(ref), () => undefined);
+    expect(
+      quietRoutineShell(unreadCompletedShell, registry.get(failedAtoms.viewAtom(ref))),
+    ).toBeNull();
+    registry.set(
+      failedStateAtom,
+      makeReadyState({
+        runs: [failedRun1, run2Done],
+        messages: [baseMessages[0]!, baseMessages[2]!],
+      }),
+    );
+    expect(
+      resolveBotDot(
+        quietRoutineShell(unreadCompletedShell, registry.get(failedAtoms.viewAtom(ref)))!,
+      ),
+    ).toBe("failed");
+    stopFailedRace();
+  });
 });

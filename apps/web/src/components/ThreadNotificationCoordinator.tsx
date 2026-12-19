@@ -484,20 +484,27 @@ export function startThreadNotifications(
         });
       }),
     };
+    const shellStateAtom = environmentShell.stateValueAtom(environmentId);
+    const liveThreadsOf = (shell: {
+      readonly status: string;
+      readonly snapshot: Option.Option<{
+        readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
+      }>;
+    }): ReadonlyArray<OrchestrationV2ThreadShell> | null =>
+      shell.status === "live" && Option.isSome(shell.snapshot)
+        ? shell.snapshot.value.threads
+        : null;
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
     const unsubscribeShell = registry.subscribe(
-      environmentShell.stateValueAtom(environmentId),
+      shellStateAtom,
       (shell) => {
-        const nextThreads =
-          shell.status === "live" && Option.isSome(shell.snapshot)
-            ? shell.snapshot.value.threads
-            : null;
+        const nextThreads = liveThreadsOf(shell);
         if (nextThreads !== null) {
           // Cursor and project events keep the thread snapshot. Requests and delegated
           // visibility are subscribed separately, so changes there still get observed.
           if (threads === nextThreads) return;
           threads = nextThreads;
-          observeThreads(environmentId, entry, threads);
+          observeThreads(environmentId, entry, nextThreads);
           return;
         }
         // Clear the comparison on disconnect so a reconnect observes even the same rows.
@@ -508,7 +515,12 @@ export function startThreadNotifications(
       { immediate: true },
     );
     const reobserve = () => {
-      if (threads !== null) observeThreads(environmentId, entry, threads);
+      // Fork: read the current shell snapshot so a quiet-routine update firing before
+      // `unsubscribeShell` never pairs the previous run's shell with the next run's view.
+      const nextThreads = liveThreadsOf(registry.get(shellStateAtom));
+      if (nextThreads === null) return;
+      threads = nextThreads;
+      observeThreads(environmentId, entry, nextThreads);
     };
     entry.reobserve = reobserve;
     const unsubscribeRequests = registry.subscribe(

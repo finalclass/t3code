@@ -451,14 +451,6 @@ function classifyRun(index: RunIndex, run: OrchestrationV2Run): QuietRoutineRunV
   return verdict === "quiet-native" ? "visible" : verdict;
 }
 
-function classifyQuietRoutineRunDetail(
-  projection: RunProjection,
-  runId: RunId,
-): DetailedRunVerdict {
-  const run = projection.runs.find((candidate) => candidate.id === runId);
-  return run === undefined ? "unknown" : classifyRunDetail(indexRuns(projection), run);
-}
-
 /**
  * Tells a run by its entries: quiet only when its prompt is a quiet routine's, nothing in it carries
  * an attachment, and every other entry is the agent's marker or blank reply, a subagent's, or work
@@ -725,9 +717,12 @@ export interface QuietRoutineMemo {
   readonly previous: { readonly run: ThreadRunSummary | null } | null;
   /**
    * The run the shell last showed as visible, kept across runs for a cut-off history while every
-   * run since it was seen; null once a run is not told behind it.
+   * run since it was seen; null once a run is not told behind it. `priorVisibleRun` freezes that
+   * run as of when this memo's run was first seen, so an untagged run visible while running can
+   * still fall back to it if it finishes natively quiet.
    */
   readonly lastVisibleRun: ThreadRunSummary | null;
+  readonly priorVisibleRun?: ThreadRunSummary | null;
   /**
    * The latest run whose end this client told (shown after it ended, or told quiet at its end), and
    * that run as of when this memo's run was first seen. Seeing only a run's start is not enough.
@@ -865,6 +860,7 @@ function tell(input: {
           ...EMPTY_MEMO,
           runId: need.runId,
           lastVisibleRun: input.memo?.lastVisibleRun ?? null,
+          priorVisibleRun: input.memo?.lastVisibleRun ?? null,
           lastEndedRunId: input.memo?.lastEndedRunId ?? null,
           priorRunId: input.memo?.lastEndedRunId ?? null,
         };
@@ -873,7 +869,8 @@ function tell(input: {
   const nativeQuiet = need.nativeQuiet === true;
   // A user message after the run was requested steered it: it shows at once, with no read, even
   // before the projection holds it. A routine's own prompt is stamped with the run's requestedAt.
-  if (wroteAfterRequest(need.userMessageAt, need.run)) {
+  // Never short-circuit server `latestRunQuiet` without confirming the completed projection.
+  if (!nativeQuiet && wroteAfterRequest(need.userMessageAt, need.run)) {
     memo = {
       ...memo,
       start: "visible",
@@ -924,13 +921,19 @@ function tell(input: {
   };
   if (snapshot === null || snapshot.kind === "loading") return waiting;
   if (snapshot.kind === "failed") return giveUp(false);
-  const verdict = classifyQuietRoutineRunDetail(snapshot.projection, need.runId);
+  const run = snapshot.projection.runs.find((candidate) => candidate.id === need.runId);
+  if (run === undefined) return waiting;
+  // The shell says the run completed, so wait until the details projection catches up to a
+  // completed run instead of settling or overriding native quiet on an active or mismatched state.
+  if (need.phase === "end" && run.status !== "completed") return waiting;
+  const verdict = classifyRunDetail(indexRuns(snapshot.projection), run);
   if (verdict === "unknown") return waiting;
   if (verdict === "visible") return giveUp(true);
-  // The shell says the run ended, but the projection has not caught up yet.
-  if (need.phase === "end" && verdict === "quiet-active") return waiting;
   const found = previousVisibleRun(snapshot.projection, need.runId);
-  const remembered = memo.lastVisibleRun;
+  const remembered =
+    memo.lastVisibleRun !== null && memo.lastVisibleRun.runId !== need.runId
+      ? memo.lastVisibleRun
+      : (memo.priorVisibleRun ?? null);
   const previous =
     found.kind === "found"
       ? { run: found.run }

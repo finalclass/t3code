@@ -1029,3 +1029,427 @@ it("notifies for a bot quiet routine with viewedImagePath despite latestRunQuiet
     ["Thread completed", "Bot"],
   ]);
 });
+
+// Fork: regression R2-1 — shell completed/latestRunQuiet=true arriving before details catch up
+// for an untagged scheduled routine must wait instead of caching overridesNativeQuiet=true.
+it("waits when an untagged native quiet run reports completed before details catch up, silencing empty runs and notifying inline images once", async () => {
+  await using app = setup();
+  const botThreadId = ThreadId.make("bot-project");
+  const envId = EnvironmentId.make("one");
+  const stateKey = `${envId}:${botThreadId}`;
+  const makeShell = (threads: ReadonlyArray<Record<string, unknown>>) => ({
+    status: "live",
+    snapshot: Option.some({ threads }),
+  });
+  const makeBotShell = (overrides: {
+    readonly turnId: string;
+    readonly state: "running" | "completed";
+    readonly requestedAt: DateTime.Utc;
+    readonly completedAt: string | null;
+    readonly latestRunQuiet?: boolean;
+  }) => ({
+    ...toV2ThreadShell({
+      ...thread,
+      id: botThreadId,
+      title: "Bot",
+      latestTurn: {
+        turnId: overrides.turnId,
+        state: overrides.state,
+        completedAt: overrides.completedAt,
+      },
+    }),
+    latestRunRequestedAt: overrides.requestedAt,
+    latestRunStartedAt: overrides.requestedAt,
+    latestUserMessageAt: overrides.requestedAt,
+    latestRunQuiet: overrides.latestRunQuiet ?? false,
+  });
+  const setProjection = (data: {
+    readonly runs: OrchestrationV2ThreadProjection["runs"];
+    readonly messages: OrchestrationV2ThreadProjection["messages"];
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  }) => {
+    registry.set(
+      threadStateByKeyAtom(stateKey),
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        status: "live",
+        data: Option.some({
+          attempts: [],
+          nodes: [],
+          ...data,
+        } as unknown as OrchestrationV2ThreadProjection),
+      }),
+    );
+  };
+
+  // Keep a BotStrip-like subscriber on viewAtom before startThreadNotifications subscribes to the
+  // shell atom, ensuring viewAtom notifications never observe a stale shell in reobserve().
+  const stopViewWatch = registry.subscribe(
+    testQuietRoutine.viewAtom({ environmentId: envId, threadId: botThreadId }),
+    () => undefined,
+  );
+  try {
+    // Run 1: untagged run completes with latestRunQuiet=true while details are still running, then
+    // details catch up with inline viewedImagePath -> notifies exactly once (baseline = 1).
+    const run1 = RunId.make("run-r2-img-1");
+    const prompt1Id = MessageId.make("prompt-r2-1");
+    const prompt1At = DateTime.makeUnsafe("2026-09-13T08:00:00.000Z");
+    const run1CompletedAt = "2026-09-13T08:00:05.000Z";
+    const prompt1 = {
+      id: prompt1Id,
+      runId: run1,
+      nodeId: null,
+      role: "user" as const,
+      text: "Sprawdź wykres bez tagu.",
+      scheduledTaskId: ScheduledTaskId.make("task-r2-1"),
+      streaming: false,
+      createdAt: prompt1At,
+      updatedAt: prompt1At,
+    };
+    const prompt1Item = {
+      id: "item-r2-prompt-1",
+      threadId: botThreadId,
+      runId: run1,
+      nodeId: null,
+      type: "user_message",
+      messageId: prompt1Id,
+      text: prompt1.text,
+      scheduledTaskId: prompt1.scheduledTaskId,
+      attachments: [],
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const image1Item = {
+      id: "item-r2-image-1",
+      threadId: botThreadId,
+      runId: run1,
+      nodeId: NodeId.make("node-r2-1"),
+      type: "dynamic_tool",
+      toolName: "view_image",
+      input: {},
+      viewedImagePath: "/tmp/r2-chart-1.png",
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const run1Running = {
+      id: run1,
+      ordinal: 1,
+      userMessageId: prompt1Id,
+      rootNodeId: NodeId.make("node-r2-1"),
+      status: "running",
+      requestedAt: prompt1At,
+      startedAt: prompt1At,
+      completedAt: null,
+    } as never;
+    const run1Completed = {
+      id: run1,
+      ordinal: 1,
+      userMessageId: prompt1Id,
+      rootNodeId: NodeId.make("node-r2-1"),
+      status: "completed",
+      requestedAt: prompt1At,
+      startedAt: prompt1At,
+      completedAt: DateTime.makeUnsafe(run1CompletedAt),
+    } as never;
+
+    setProjection({ runs: [run1Running], messages: [prompt1 as never], turnItems: [prompt1Item] });
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run1,
+          state: "running",
+          requestedAt: prompt1At,
+          completedAt: null,
+        }),
+      ]),
+    );
+    app.start();
+
+    // Shell reports completed + latestRunQuiet=true BEFORE details projection catches up.
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run1,
+          state: "completed",
+          requestedAt: prompt1At,
+          completedAt: run1CompletedAt,
+          latestRunQuiet: true,
+        }),
+      ]),
+    );
+    await Promise.resolve();
+    expect(TestNotification.sent).toHaveLength(0);
+
+    // Details catch up with viewedImagePath: notification fires exactly once.
+    setProjection({
+      runs: [run1Completed],
+      messages: [prompt1 as never],
+      turnItems: [prompt1Item, image1Item],
+    });
+    await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+
+    // Run 2: untagged native empty routine. Shell reports completed + latestRunQuiet=true WHILE
+    // details still show run 2 running, then details catch up as completed empty -> no 2nd notice.
+    const run2 = RunId.make("run-r2-empty-2");
+    const prompt2Id = MessageId.make("prompt-r2-2");
+    const prompt2At = DateTime.makeUnsafe("2026-09-13T08:01:00.000Z");
+    const run2CompletedAt = "2026-09-13T08:01:05.000Z";
+    const prompt2 = {
+      id: prompt2Id,
+      runId: run2,
+      nodeId: null,
+      role: "user" as const,
+      text: "Sprawdź stan bez tagu i nic nie pisz, jeśli brak zmian.",
+      scheduledTaskId: ScheduledTaskId.make("task-r2-2"),
+      streaming: false,
+      createdAt: prompt2At,
+      updatedAt: prompt2At,
+    };
+    const prompt2Item = {
+      id: "item-r2-prompt-2",
+      threadId: botThreadId,
+      runId: run2,
+      nodeId: null,
+      type: "user_message",
+      messageId: prompt2Id,
+      text: prompt2.text,
+      scheduledTaskId: prompt2.scheduledTaskId,
+      attachments: [],
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const run2Running = {
+      id: run2,
+      ordinal: 2,
+      userMessageId: prompt2Id,
+      rootNodeId: NodeId.make("node-r2-2"),
+      status: "running",
+      requestedAt: prompt2At,
+      startedAt: prompt2At,
+      completedAt: null,
+    } as never;
+    const run2Completed = {
+      id: run2,
+      ordinal: 2,
+      userMessageId: prompt2Id,
+      rootNodeId: NodeId.make("node-r2-2"),
+      status: "completed",
+      requestedAt: prompt2At,
+      startedAt: prompt2At,
+      completedAt: DateTime.makeUnsafe(run2CompletedAt),
+    } as never;
+
+    setProjection({
+      runs: [run1Completed, run2Running],
+      messages: [prompt1 as never, prompt2 as never],
+      turnItems: [prompt1Item, image1Item, prompt2Item],
+    });
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run2,
+          state: "running",
+          requestedAt: prompt2At,
+          completedAt: null,
+        }),
+      ]),
+    );
+    // Shell finishes natively quiet while details STILL report run2 running.
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run2,
+          state: "completed",
+          requestedAt: prompt2At,
+          completedAt: run2CompletedAt,
+          latestRunQuiet: true,
+        }),
+      ]),
+    );
+    expect(
+      registry.get(testQuietRoutine.viewAtom({ environmentId: envId, threadId: botThreadId })),
+    ).toEqual({ kind: "pending", runId: run2 });
+
+    // Details catch up as completed empty: must settle quiet without sending a 2nd notification.
+    setProjection({
+      runs: [run1Completed, run2Completed],
+      messages: [prompt1 as never, prompt2 as never],
+      turnItems: [prompt1Item, image1Item, prompt2Item],
+    });
+    expect(
+      registry.get(testQuietRoutine.viewAtom({ environmentId: envId, threadId: botThreadId })),
+    ).toMatchObject({ kind: "quiet", runId: run2, settled: true });
+
+    // Run 3: deferred untagged native empty run — shell completes with latestRunQuiet=true while
+    // details still show running, then run 4 starts before run 3 details catch up as empty.
+    const run3 = RunId.make("run-r2-deferred-empty-3");
+    const prompt3Id = MessageId.make("prompt-r2-3");
+    const prompt3At = DateTime.makeUnsafe("2026-09-13T08:02:00.000Z");
+    const run3CompletedAt = "2026-09-13T08:02:05.000Z";
+    const prompt3 = {
+      id: prompt3Id,
+      runId: run3,
+      nodeId: null,
+      role: "user" as const,
+      text: "Kolejne sprawdzenie bez tagu.",
+      scheduledTaskId: ScheduledTaskId.make("task-r2-3"),
+      streaming: false,
+      createdAt: prompt3At,
+      updatedAt: prompt3At,
+    };
+    const prompt3Item = {
+      id: "item-r2-prompt-3",
+      threadId: botThreadId,
+      runId: run3,
+      nodeId: null,
+      type: "user_message",
+      messageId: prompt3Id,
+      text: prompt3.text,
+      scheduledTaskId: prompt3.scheduledTaskId,
+      attachments: [],
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const run3Running = {
+      id: run3,
+      ordinal: 3,
+      userMessageId: prompt3Id,
+      rootNodeId: NodeId.make("node-r2-3"),
+      status: "running",
+      requestedAt: prompt3At,
+      startedAt: prompt3At,
+      completedAt: null,
+    } as never;
+    const run3Completed = {
+      id: run3,
+      ordinal: 3,
+      userMessageId: prompt3Id,
+      rootNodeId: NodeId.make("node-r2-3"),
+      status: "completed",
+      requestedAt: prompt3At,
+      startedAt: prompt3At,
+      completedAt: DateTime.makeUnsafe(run3CompletedAt),
+    } as never;
+
+    const run4 = RunId.make("run-r2-img-4");
+    const prompt4Id = MessageId.make("prompt-r2-4");
+    const prompt4At = DateTime.makeUnsafe("2026-09-13T08:03:00.000Z");
+    const run4CompletedAt = "2026-09-13T08:03:05.000Z";
+    const prompt4 = {
+      id: prompt4Id,
+      runId: run4,
+      nodeId: null,
+      role: "user" as const,
+      text: "Sprawdź drugi wykres bez tagu.",
+      scheduledTaskId: ScheduledTaskId.make("task-r2-4"),
+      streaming: false,
+      createdAt: prompt4At,
+      updatedAt: prompt4At,
+    };
+    const prompt4Item = {
+      id: "item-r2-prompt-4",
+      threadId: botThreadId,
+      runId: run4,
+      nodeId: null,
+      type: "user_message",
+      messageId: prompt4Id,
+      text: prompt4.text,
+      scheduledTaskId: prompt4.scheduledTaskId,
+      attachments: [],
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const image4Item = {
+      id: "item-r2-image-4",
+      threadId: botThreadId,
+      runId: run4,
+      nodeId: NodeId.make("node-r2-4"),
+      type: "dynamic_tool",
+      toolName: "view_image",
+      input: {},
+      viewedImagePath: "/tmp/r2-chart-4.png",
+      status: "completed",
+    } as unknown as OrchestrationV2TurnItem;
+    const run4Running = {
+      id: run4,
+      ordinal: 4,
+      userMessageId: prompt4Id,
+      rootNodeId: NodeId.make("node-r2-4"),
+      status: "running",
+      requestedAt: prompt4At,
+      startedAt: prompt4At,
+      completedAt: null,
+    } as never;
+    const run4Completed = {
+      id: run4,
+      ordinal: 4,
+      userMessageId: prompt4Id,
+      rootNodeId: NodeId.make("node-r2-4"),
+      status: "completed",
+      requestedAt: prompt4At,
+      startedAt: prompt4At,
+      completedAt: DateTime.makeUnsafe(run4CompletedAt),
+    } as never;
+
+    setProjection({
+      runs: [run1Completed, run2Completed, run3Running],
+      messages: [prompt1 as never, prompt2 as never, prompt3 as never],
+      turnItems: [prompt1Item, image1Item, prompt2Item, prompt3Item],
+    });
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run3,
+          state: "completed",
+          requestedAt: prompt3At,
+          completedAt: run3CompletedAt,
+          latestRunQuiet: true,
+        }),
+      ]),
+    );
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run4,
+          state: "running",
+          requestedAt: prompt4At,
+          completedAt: null,
+        }),
+      ]),
+    );
+    // Run 3 details catch up as completed empty while run 4 is running -> deferred drops silently.
+    setProjection({
+      runs: [run1Completed, run2Completed, run3Completed, run4Running],
+      messages: [prompt1 as never, prompt2 as never, prompt3 as never, prompt4 as never],
+      turnItems: [prompt1Item, image1Item, prompt2Item, prompt3Item, prompt4Item],
+    });
+    // Run 4 completes with latestRunQuiet=true while details still show run 4 running, then catches
+    // up with viewedImagePath -> fires the 2nd notification total (proving run 2 & run 3 sent 0).
+    state.shells.set(
+      "one",
+      makeShell([
+        makeBotShell({
+          turnId: run4,
+          state: "completed",
+          requestedAt: prompt4At,
+          completedAt: run4CompletedAt,
+          latestRunQuiet: true,
+        }),
+      ]),
+    );
+    expect(TestNotification.sent).toHaveLength(1);
+    setProjection({
+      runs: [run1Completed, run2Completed, run3Completed, run4Completed],
+      messages: [prompt1 as never, prompt2 as never, prompt3 as never, prompt4 as never],
+      turnItems: [prompt1Item, image1Item, prompt2Item, prompt3Item, prompt4Item, image4Item],
+    });
+    await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+    expect(TestNotification.sent.map(({ title, options }) => [title, options.body])).toEqual([
+      ["Thread completed", "Bot"],
+      ["Thread completed", "Bot"],
+    ]);
+  } finally {
+    stopViewWatch();
+  }
+});
