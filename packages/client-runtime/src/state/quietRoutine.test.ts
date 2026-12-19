@@ -1202,11 +1202,15 @@ describe("hideQuietRoutineRun", () => {
         activityStartedAt: iso(4),
         lastError: null,
       },
-    } as unknown as Pick<EnvironmentThreadShell, "latestRun" | "runtime">;
+      source: { latestRunQuiet: true },
+    } as unknown as Pick<EnvironmentThreadShell, "latestRun" | "runtime"> & {
+      readonly source: { readonly latestRunQuiet?: boolean };
+    };
     const previous = latestRun("completed", iso(3));
     expect(hideQuietRoutineRun(shell, previous)).toMatchObject({
       latestRun: previous,
       runtime: { status: "completed", activeRunId: null, activityStartedAt: null },
+      source: { latestRunQuiet: false },
     });
     expect(hideQuietRoutineRun(shell, null)).toMatchObject({
       latestRun: null,

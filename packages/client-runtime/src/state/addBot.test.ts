@@ -11,7 +11,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { type AddBotClient, createBotProject, finishBot, isAddBotRefusal } from "./addBot.ts";
@@ -60,7 +60,7 @@ function fakeClient(overrides: Partial<AddBotClient> = {}) {
       return result();
     };
   const client: AddBotClient = {
-    m: mFallback,
+    m: mSource,
     readProjects: () => [],
     readNewProjectsRoot: () => "/home/u/.t3/projects",
     hasScope: () => true,

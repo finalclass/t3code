@@ -12,7 +12,6 @@ import { T, useGT, useMessages } from "gt-react";
 import { lazy, Suspense, useId, useState } from "react";
 import { create } from "zustand";
 
-import { m } from "../../i18n/messages";
 import { deriveProjectIdentity } from "../../projectIdentity";
 import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -90,6 +89,7 @@ function useBotEnvironmentOptions() {
 
 function AddBotDialog() {
   const gt = useGT();
+  const messages = useMessages();
   const id = useId();
   const navigate = useNavigate();
   const allEnvironmentOptions = useBotEnvironmentOptions();
@@ -160,7 +160,7 @@ function AddBotDialog() {
       setError(
         isAddBotError(cause)
           ? cause.message
-          : (thrownErrorMessage(cause, m) ?? gt`An error occurred.`),
+          : (thrownErrorMessage(cause, messages) ?? gt`An error occurred.`),
       );
       setSubmitting(false);
     }

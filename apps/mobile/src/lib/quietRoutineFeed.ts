@@ -5,9 +5,9 @@ import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,
 } from "@t3tools/client-runtime/state/quiet-routine";
-import { msg, part, plural } from "gt-react-native";
+import { msg, mSource, part, plural } from "gt-react-native";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import {
   threadFeedRunIsUnsettled,
   type ThreadFeedEntry,
@@ -24,7 +24,7 @@ export function presentQuietRoutineFeed(
   expandedRunIds: ReadonlySet<RunId>,
   quietRunIds: ReadonlySet<RunId>,
   present: (feed: ReadonlyArray<ThreadFeedEntry>) => ThreadFeedEntry[],
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ThreadFeedEntry[] {
   const { entries, folds } = foldQuietRoutineEntries(feed, {
     idOf: (entry) => entry.id,

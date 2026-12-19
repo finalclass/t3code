@@ -874,7 +874,9 @@ function seenWithoutGap(
   return prior !== undefined && prior.id === priorRunId;
 }
 
-type ShellForHiding = Pick<EnvironmentThreadShell, "latestRun" | "runtime">;
+type ShellForHiding = Pick<EnvironmentThreadShell, "latestRun" | "runtime"> & {
+  readonly source?: { readonly latestRunQuiet?: boolean | undefined } | undefined;
+};
 
 /** The shell as it was before the quiet run: its run hidden behind the previous visible one. */
 export function hideQuietRoutineRun<T extends ShellForHiding>(
@@ -883,6 +885,9 @@ export function hideQuietRoutineRun<T extends ShellForHiding>(
 ): T {
   return {
     ...shell,
+    ...(shell.source?.latestRunQuiet === true
+      ? { source: { ...shell.source, latestRunQuiet: false } }
+      : {}),
     latestRun: previous,
     runtime:
       shell.runtime === null

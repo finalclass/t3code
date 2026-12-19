@@ -8,7 +8,7 @@ import {
   type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
-  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -100,7 +100,7 @@ function projectProviderSelection(
 ): ModelSelection | null {
   const byKind = new Map<ProviderDriverKind, Entry[]>();
   for (const entry of entriesOf(providers)) {
-    const enabled = resolveProjectProviderInstanceEnabled(settings, projectId, entry.instanceId);
+    const enabled = resolveReportedProviderEnabled(settings, projectId, entry.snapshot);
     const bucket = byKind.get(entry.driverKind) ?? [];
     bucket.push(enabled === entry.enabled ? entry : { ...entry, enabled });
     byKind.set(entry.driverKind, bucket);

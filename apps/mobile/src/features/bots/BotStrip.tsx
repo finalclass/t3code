@@ -14,7 +14,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useQuietThreadShell } from "../../state/entities";
 import { quietRoutine } from "../../state/threads";
 import { useEnvironments } from "../../state/environments";
-import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
+import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "../threads/threadList";
 import { AddBotButton } from "./AddBotSheet";
 import { BotIcon } from "./BotIcon";
 import { choseOtherPage, shownPage } from "./botTapChoice";
@@ -36,9 +36,10 @@ const DOT_LABEL = {
 } as const;
 
 function resolveBotDot(thread: EnvironmentThreadShell): keyof typeof DOT_CLASS_NAME | null {
-  switch (resolveThreadListV2RowStatus(thread)) {
+  switch (resolveThreadListRowStatus(thread)) {
     case "approval":
     case "input":
+    case "action":
     case "request":
     case "limited":
       return "attention";

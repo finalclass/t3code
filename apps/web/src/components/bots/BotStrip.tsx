@@ -14,7 +14,7 @@ import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { refreshArchivedThreadsForEnvironment } from "../../lib/archivedThreadsState";
@@ -114,7 +114,7 @@ export function BotStrip() {
   );
 }
 
-async function startBot(bot: Bot): Promise<boolean> {
+async function startBot(bot: Bot, m: MessageResolver): Promise<boolean> {
   try {
     await finishBot({
       environmentId: bot.project.environmentId,
@@ -199,7 +199,7 @@ function BotButton({
     );
     if (action === "error") {
       setStarting(false);
-      toastManager.add({ type: "error", title: m(msg("Couldn't open the bot")) });
+      toastManager.add({ type: "error", title: messages(msg("Couldn't open the bot")) });
       return;
     }
     if (action === "open") {
@@ -213,7 +213,7 @@ function BotButton({
         refreshArchivedThreadsForEnvironment(bot.project.environmentId);
       }
     }
-    const ready = action === "open" || (await startBot(bot));
+    const ready = action === "open" || (await startBot(bot, messages));
     setStarting(false);
     if (ready) await openThread();
   };

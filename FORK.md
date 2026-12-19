@@ -1,9 +1,9 @@
 # Private fork: bots
 
-This fork is upstream T3 Code v0.1.16 plus one client patch and one small CLI patch. The client
+This fork is upstream T3 Code v0.1.17 plus one client patch and one small CLI patch. The client
 patch adds **bots**: long-lived coordinator threads that sit as one row of icons above the sidebar
 thread list. The server, `packages/contracts`, the wire protocol and server-side persistence are
-untouched. The patched web client runs against an unmodified v0.1.16 server. The CLI patch
+untouched. The patched web client runs against an unmodified v0.1.17 server. The CLI patch
 (`t3 thread send --environment` and `--no-answer`, below) changes only the `t3` command line client,
 which also runs against the unmodified server.
 
@@ -394,7 +394,7 @@ instead of over it. Build the bundle (the version must match the running server)
 
 ```sh
 cd ~/.t3/projects/t3/apps/server
-APP_VERSION=0.1.16 mise exec node@26.14.0 -- ../../node_modules/.bin/vp pack
+APP_VERSION=0.1.17 mise exec node@26.14.0 -- ../../node_modules/.bin/vp pack
 ```
 
 `dist/bin.mjs` loads its external packages from the checkout's `node_modules`, so run it in place
@@ -430,7 +430,7 @@ The output goes to `apps/web/dist/`, which has the same layout as the installed 
 replace the runtime's client folder with it, keeping a backup:
 
 ```sh
-RT=~/.t3/runtime/versions/0.1.16
+RT=~/.t3/runtime/versions/0.1.17
 mv "$RT/client" "$RT/client.upstream"
 cp -a ~/.t3/projects/t3/apps/web/dist "$RT/client"
 ```
@@ -439,13 +439,13 @@ Then reload the T3 Code tab. If the old client still loads, restart the service.
 
 To roll back, move `client.upstream` back into place.
 
-Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.16 build.
+Only the web client is copied, so the runtime's server (`t3`, `lib/`) stays the stock v0.1.17 build.
 The CLI patch is installed separately (see `t3 thread send --environment` and `--no-answer`).
 An upstream update installs a fresh `versions/<new>/client`, which drops the patch. Rebase this
 branch onto the new tag, rebuild, and copy again.
 
 Checks, from the repo root: `vp run check` (format, lint and types of the whole workspace) and
-`vp run check:changed v0.1.16` (the weekly update runs this one with the merged tag; it adds knip,
+`vp run check:changed v0.1.17` (the weekly update runs this one with the merged tag; it adds knip,
 translations and tests).
 
 ## Android app
@@ -521,11 +521,11 @@ When moving to a new upstream tag:
    `apps/mobile/src/features/bots/`.
 2. Reapply the small edits under `apps/mobile/`: `app.config.ts` (import and last line),
    `src/features/home/HomeRouteScreen.tsx` (strip, thread filter and `loadedThreads`),
-   `src/features/home/HomeScreen.tsx` (the `loadedThreads` prop passed to `useThreadListV2`),
-   `src/features/threads/thread-list-v2-items.tsx` (the `ProjectFavicon` import, which points to
+   `src/features/home/HomeScreen.tsx` (the `loadedThreads` prop passed to `useThreadList`),
+   `src/features/threads/thread-list-items.tsx` (the `ProjectFavicon` import, which points to
    `BotIcon.tsx`), `src/features/threads/ThreadNavigationSidebar.tsx` (three imports, the thread filter on
    Android, `loadedThreads` and the strip above the Android list),
-   `src/features/threads/useThreadListV2.ts` (the optional `loadedThreads` input for the count of
+   `src/features/threads/useThreadList.ts` (the optional `loadedThreads` input for the count of
    unloaded settled threads), and the brand in
    `src/components/{brandAssets.ts,BrandMark.tsx,CompactBrandTitle.tsx}` and
    `src/lib/mobileBranding.ts`. `TRADEMARK.md` asks forks to replace the T3 Code brand. The build

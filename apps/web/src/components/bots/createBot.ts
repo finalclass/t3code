@@ -12,8 +12,10 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 
+import { getMessages } from "gt-react";
+
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { newMessageId, newProjectId } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProjects, readThreadShell, waitForProject } from "../../state/entities";
@@ -53,8 +55,7 @@ async function run<W, A, E>(
   return runAtomCommand(appAtomRegistry, command, value, { label, reportFailure: false });
 }
 
-const client: AddBotClient = {
-  m,
+const baseClient: Omit<AddBotClient, "m"> = {
   readProjects,
   readNewProjectsRoot: (environmentId) =>
     readEnvironment(environmentId)?.serverConfig?.newProjectsRoot,
@@ -94,22 +95,24 @@ const client: AddBotClient = {
  * after it, waiting for the project to load included, is `finishBot`, which a retry runs again on
  * the same project.
  */
-export function createBotProject(input: {
+export async function createBotProject(input: {
   readonly name: string;
   readonly environmentId: EnvironmentId;
 }): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
-  return createSharedBotProject(client, input);
+  const m: MessageResolver = await getMessages();
+  return createSharedBotProject({ ...baseClient, m }, input);
 }
 
 /**
  * Sets the icon, writes the missing files and starts the bot's thread unless it exists. Safe to
  * run again on a bot whose setup stopped part way.
  */
-export function finishBot(input: {
+export async function finishBot(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly name: string;
   readonly icon: ProjectIconOverride | null;
 }): Promise<ScopedThreadRef> {
-  return finishSharedBot(client, input);
+  const m: MessageResolver = await getMessages();
+  return finishSharedBot({ ...baseClient, m }, input);
 }

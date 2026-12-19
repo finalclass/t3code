@@ -22,11 +22,11 @@ import {
   ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { waitForProject } from "../../state/entities";
@@ -73,8 +73,7 @@ const threadTitlesRead = createEnvironmentRpcCommand(connectionAtomRuntime, {
   tag: ORCHESTRATION_V2_WS_METHODS.getThreadTitles,
 });
 
-const client: AddBotClient = {
-  m,
+const baseClient: Omit<AddBotClient, "m"> = {
   readProjects: () => appAtomRegistry.get(environmentProjects.projectsAtom),
   readNewProjectsRoot: (environmentId) => readServerConfig(environmentId)?.newProjectsRoot,
   hasScope: readEnvironmentScope,
@@ -108,26 +107,28 @@ const client: AddBotClient = {
 };
 
 /** Creates the bot's project; `finishBot` does the rest, and a retry runs only that. */
-function createBotProject(
+async function createBotProject(
   input: Parameters<typeof createSharedBotProject>[1],
 ): Promise<{ readonly environmentId: EnvironmentId; readonly projectId: ProjectId }> {
-  return createSharedBotProject(client, input);
+  const m: MessageResolver = await getMessages();
+  return createSharedBotProject({ ...baseClient, m }, input);
 }
 
 /** Sets the icon, writes the missing files and starts the bot's thread unless it exists. */
-function finishBot(input: {
+async function finishBot(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly name: string;
   readonly icon: ProjectIconOverride | null;
 }): Promise<ScopedThreadRef> {
-  return finishSharedBot(client, input);
+  const m: MessageResolver = await getMessages();
+  return finishSharedBot({ ...baseClient, m }, input);
 }
 
-function errorText(cause: unknown): string {
-  return isAddBotError(cause)
-    ? cause.message
-    : (thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")));
+async function errorText(cause: unknown): Promise<string> {
+  if (isAddBotError(cause)) return cause.message;
+  const m = await getMessages();
+  return thrownErrorMessage(cause, m) ?? m(msg("An error occurred."));
 }
 
 type BotProject = { readonly environmentId: EnvironmentId; readonly projectId: ProjectId };
@@ -168,7 +169,7 @@ export async function addBot(input: {
     const threadRef = await finishBot({ ...project, name: input.name, icon: input.icon });
     return { _tag: "Success", threadRef };
   } catch (cause) {
-    return { _tag: "Failure", message: errorText(cause), refused: isAddBotRefusal(cause) };
+    return { _tag: "Failure", message: await errorText(cause), refused: isAddBotRefusal(cause) };
   }
 }
 
@@ -188,7 +189,8 @@ export async function lookUpBotThread(bot: Bot): Promise<"open" | "finish" | "er
  * part way, or a thread someone deleted: the server hides deleted threads from every read, so the
  * client can't tell the two apart (see FORK.md).
  */
-export function confirmFinishBot(bot: Bot, environment: string | null): Promise<boolean> {
+export async function confirmFinishBot(bot: Bot, environment: string | null): Promise<boolean> {
+  const m = await getMessages();
   return new Promise((resolve) => {
     Dialog.confirm({
       title:
@@ -238,6 +240,7 @@ export async function resumeBot(
   const action = await lookUpBotThread(bot);
   if (action === "open") return { _tag: "Open" };
   if (action === "error") {
+    const m = await getMessages();
     return {
       _tag: "Failure",
       title: m(msg("Couldn't open the bot")),
@@ -246,7 +249,7 @@ export async function resumeBot(
   }
   if (!(await confirmFinishBot(bot, environment))) return { _tag: "Cancelled" };
   const failure = await startBot(bot.project);
-  return failure === null
-    ? { _tag: "Open" }
-    : { _tag: "Failure", title: m(msg("Couldn't start the bot")), message: failure };
+  if (failure === null) return { _tag: "Open" };
+  const m = await getMessages();
+  return { _tag: "Failure", title: m(msg("Couldn't start the bot")), message: failure };
 }
