@@ -14,14 +14,10 @@ import {
   executeAtomQuery,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  type ProjectIconOverride,
-  ProjectId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { type EnvironmentId, MessageId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { getMessages, msg } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";

@@ -1,15 +1,11 @@
 // Fork: bots (see FORK.md). The shared bot model rule must pick what the web client picked before
 // it moved to client-runtime, which was this file's `webRule` built on providerInstances.ts.
 import { botThreadDefaultsFor } from "@t3tools/client-runtime/state/bot-model";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type ModelSelection,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";

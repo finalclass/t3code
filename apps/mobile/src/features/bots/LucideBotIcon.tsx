@@ -1,6 +1,6 @@
 // Import lazily: loading the package evaluates every Lucide icon.
 import * as Lucide from "lucide-react-native";
-import type { ProjectIconColor } from "@t3tools/contracts";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { createElement, type ReactNode } from "react";
 import { withUniwind } from "uniwind";
 

@@ -1,9 +1,5 @@
-import {
-  type EnvironmentId,
-  type FilesystemEntryMetadata,
-  type ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { FilesystemEntryMetadata } from "@t3tools/contracts/filesystem";
 import { foldLatinDiacritics } from "@t3tools/shared/path";
 
 import {

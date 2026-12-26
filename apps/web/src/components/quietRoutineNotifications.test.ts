@@ -1,4 +1,4 @@
-import type { RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { QuietRoutineView } from "@t3tools/client-runtime/state/quiet-routine";
 import { describe, expect, it, vi } from "vite-plus/test";
 

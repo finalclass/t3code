@@ -1,6 +1,6 @@
 // Fork: quiet routine folds in the open thread; see FORK.md.
 import { isQuietRoutineEmptyReply } from "@t3tools/client-runtime/state/quiet-routine";
-import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";

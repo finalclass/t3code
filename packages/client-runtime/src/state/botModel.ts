@@ -1,17 +1,16 @@
 // Fork: bots (see FORK.md). The model a new bot starts with, the same in the web client and the
 // Android app. The provider choice mirrors apps/web/src/providerInstances.ts, which
 // apps/web/src/components/bots/botModel.test.ts keeps in step.
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
-  type ModelSelection,
-  type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
-  resolveReportedProviderEnabled,
-  type ServerProvider,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { resolveReportedProviderEnabled, type ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 

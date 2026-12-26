@@ -5,16 +5,13 @@ import {
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   type AuthEnvironmentScope,
-  type EnvironmentId,
-  type FilesystemEntryMetadata,
-  type MessageId,
-  type ModelSelection,
-  type ProjectIconOverride,
-  type ProjectId,
-  type RuntimeMode,
-  type ScopedProjectRef,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId, MessageId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { FilesystemEntryMetadata } from "@t3tools/contracts/filesystem";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";

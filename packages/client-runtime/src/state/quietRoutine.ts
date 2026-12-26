@@ -1,10 +1,13 @@
 // Fork: a bot's quiet routine run that finds nothing leaves nothing to notice (FORK.md, "Quiet
 // routine runs"). A scheduled prompt carrying QUIET_ROUTINE_TAG is quiet; an empty run replies
 // exactly QUIET_ROUTINE_EMPTY_REPLY. Anything else is a visible run; doubt resolves to visible.
-import type { OrchestrationV2Run, RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { deadlineStore } from "../clock.ts";
 import { botThreadIdFor } from "./bots.ts";

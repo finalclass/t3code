@@ -1,6 +1,9 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
-import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "../threads/threadList";
+import {
+  resolveThreadListRowStatus,
+  threadHasUnseenCompletion,
+} from "@t3tools/client-runtime/state/thread-list";
 
 export type BotDotKind = "attention" | "failed" | "unread" | "working";
 

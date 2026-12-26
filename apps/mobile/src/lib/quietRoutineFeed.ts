@@ -1,6 +1,6 @@
 // Fork: a bot's quiet routine runs that found nothing fold into one row of the open thread; see
 // FORK.md. Neighbouring runs share the row; it expands like a run fold, through `expandedRunIds`.
-import type { RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,

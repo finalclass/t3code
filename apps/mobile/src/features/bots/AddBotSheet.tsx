@@ -1,6 +1,7 @@
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
-import type { EnvironmentId, ProjectIconOverride, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 import { T, useGT, useMessages } from "gt-react-native";
 import { lazy, Suspense, useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, TextInput, View } from "react-native";

@@ -1,16 +1,12 @@
 // Fork: bots (see FORK.md). The Add bot steps against a fake client, with no server.
-import {
-  EnvironmentId,
-  MessageId,
-  type ModelSelection,
-  OrchestrationV2ThreadLaunchError,
-  ProjectId,
-  ProjectMutationError,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2ThreadLaunchError } from "@t3tools/contracts/orchestrationV2";
+import { ProjectMutationError } from "@t3tools/contracts/project";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 

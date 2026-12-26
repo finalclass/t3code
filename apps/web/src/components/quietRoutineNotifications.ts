@@ -1,6 +1,6 @@
 // Fork: completion notifications of a bot's quiet routine runs (FORK.md, "Quiet routine runs").
 // A completion waits while its run is told; one the thread moves past is told on its own, by run.
-import type { RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { QuietRoutineView } from "@t3tools/client-runtime/state/quiet-routine";
 
 /**

@@ -6,7 +6,7 @@ import {
   withoutBotThreads,
 } from "@t3tools/client-runtime/state/bots";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { useProjects, useServerConfigs } from "../../state/entities";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
@@ -46,4 +46,12 @@ export function withoutBotGroups<TGroup extends Pick<SidebarProjectSnapshot, "me
         ),
       ),
   );
+}
+
+/** `withoutBotGroups` for a component: the sidebar itself holds only the environments' ids. */
+export function useWithoutBotGroups() {
+  const serverConfigs = useServerConfigs();
+  return <TGroup extends Pick<SidebarProjectSnapshot, "memberProjects">>(
+    groups: ReadonlyArray<TGroup>,
+  ) => withoutBotGroups(groups, serverConfigs);
 }

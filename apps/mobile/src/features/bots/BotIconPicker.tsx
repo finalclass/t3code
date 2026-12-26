@@ -1,5 +1,5 @@
 // Import lazily: it loads every Lucide icon to search them.
-import { ProjectIconColor, type ProjectIconOverride } from "@t3tools/contracts";
+import { ProjectIconColor, type ProjectIconOverride } from "@t3tools/contracts/project";
 import { projectMonogram } from "@t3tools/shared/projectMonogram";
 import { msg, type Msg, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useState } from "react";

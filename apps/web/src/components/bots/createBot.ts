@@ -5,12 +5,9 @@ import {
 } from "@t3tools/client-runtime/state/add-bot";
 import { botThreadDefaultsFor } from "@t3tools/client-runtime/state/bot-model";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectIconOverride,
-  ProjectId,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProjectIconOverride } from "@t3tools/contracts/project";
 
 import { getMessages } from "gt-react";
 

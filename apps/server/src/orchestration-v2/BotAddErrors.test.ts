@@ -1,15 +1,12 @@
 // Fork: bots (see FORK.md). The Add bot steps read server errors that crossed the RPC schema, so
 // these encode the server's own error classes as the socket does and check what the client sees.
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2ThreadLaunchError,
-  ProjectId,
-  ProjectMutationError,
-  ThreadId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProjectMutationError } from "@t3tools/contracts/project";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 

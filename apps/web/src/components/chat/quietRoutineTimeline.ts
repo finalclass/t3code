@@ -1,12 +1,13 @@
 // Fork: a bot's quiet routine runs that found nothing fold into one row of the open thread; see
 // FORK.md. Neighbouring runs share the row; it expands like a turn fold, through `expandedRunIds`.
 import { useAtomValue } from "@effect/atom-react";
-import type { RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   foldQuietRoutineEntries,
   placeQuietRoutineFolds,
 } from "@t3tools/client-runtime/state/quiet-routine";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, part, plural } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
