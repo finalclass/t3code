@@ -284,6 +284,49 @@ it("keeps unrelated projects filtered out when a thread outside the filter opens
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
 });
 
+// Fork: the project filter never holds a bot project; see FORK.md.
+it("shows all projects when a bot project's thread outside the filter opens", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const filtered = project("web");
+  const bot = { ...project("helper"), workspaceRoot: "/home/me/.t3/boty/helper" };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [`local:${filtered.workspaceRoot}`],
+    sidebarExcludedEnvironmentIds: [],
+  });
+  const openedThread = threadShell(bot.id, 1);
+  vi.mocked(useProjects).mockReturnValue([filtered, bot]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([threadShell(filtered.id, 0), openedThread]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
+  const routeReveal = { observedKey: null, pendingKey: null };
+  const sidebar = () => (
+    <SidebarProvider>
+      <Sidebar routeReveal={routeReveal} />
+    </SidebarProvider>
+  );
+
+  await using screen = await render(sidebar());
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
+
+  vi.mocked(useThreadRouteTarget).mockReturnValue({
+    kind: "server",
+    threadRef: scopeThreadRef(openedThread.environmentId, openedThread.id),
+  });
+  await screen.rerender(sidebar());
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
+
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: "web" })).toBeInTheDocument();
+  await expect.element(page.getByRole("option", { name: "helper" })).not.toBeInTheDocument();
+});
+
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {

@@ -1294,7 +1294,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const revealProjectGroup =
     revealHiddenThread === null
       ? undefined
-      : scopeGroups.find((group) =>
+      : // Fork: the filter cannot hold a bot project, so its thread shows all projects; see FORK.md.
+        withoutBots(scopeGroups).find((group) =>
           group.memberProjectRefs.some(
             (ref) =>
               ref.environmentId === revealHiddenThread.environmentId &&
